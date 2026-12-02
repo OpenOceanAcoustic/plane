@@ -1,6 +1,7 @@
 /** Copyright (c) 2026 OpenOceanAcoustic and contributors. SPDX-License-Identifier: AGPL-3.0-only */
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import type { LabBountyQuotes } from "@plane/types";
 
 async function setup(page: Page, canOpen: boolean) {
   const item = {
@@ -54,17 +55,31 @@ async function setup(page: Page, canOpen: boolean) {
                 actions: [],
                 current_node: "started",
               }
-            : {
-                user_id: "member",
-                team_access: false,
-                items: [item],
-                folders: [],
-                projects: [],
-                categories: [],
-                timezone: "Asia/Shanghai",
-                week_start: 1,
-                step_minutes: 15,
-              };
+            : path.endsWith("/quotes/")
+              ? ({
+                  quotes: [],
+                  available: "0.00",
+                  can_apply: false,
+                  funding_source: "project",
+                  project_available: null,
+                  quote_limit: null,
+                  reviewers: [],
+                  file_size_limit: 0,
+                } satisfies LabBountyQuotes)
+              : path.endsWith("/planner/")
+                ? {
+                    user_id: "member",
+                    team_access: false,
+                    items: [item],
+                    folders: [],
+                    projects: [],
+                    categories: [],
+                    timezone: "Asia/Shanghai",
+                    week_start: 1,
+                    step_minutes: 15,
+                  }
+                : undefined;
+    if (json === undefined) throw new Error(`Missing item overview API fixture: ${path}`);
     await route.fulfill({ json });
   });
   await page.goto("/workbench");
@@ -77,7 +92,7 @@ test("task-only access opens a controlled right overview without requesting nati
   const { requests } = await setup(page, false);
   const card = page.getByRole("article", { name: "受控实验任务", exact: true });
   await card.locator(".lab-planner-card-meta").first().click();
-  const overview = page.getByRole("dialog", { name: "悬赏任务详情", exact: true });
+  const overview = page.getByRole("dialog", { name: "VC 悬赏详情", exact: true });
   await expect(overview).toBeVisible();
   await expect(overview.getByRole("region", { name: "事项内容", exact: true })).toContainText("任务授权可见的交付要求");
   await expect(overview).toContainText("VC配额");
@@ -112,7 +127,7 @@ test("readable native issues keep the native overview path even when editing is 
     "data-opened-lab-project-issue",
     JSON.stringify({ issue_id: "issue", project_id: "project" })
   );
-  await expect(page.getByRole("dialog", { name: "悬赏任务详情", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "VC 悬赏详情", exact: true })).toHaveCount(0);
   await expect(page).toHaveURL(/\/workbench$/);
 });
 
@@ -120,7 +135,7 @@ test("revoked task access hides cached execution details on the next open", asyn
   await setup(page, false);
   const card = page.getByRole("article", { name: "受控实验任务", exact: true });
   await card.getByRole("link", { name: "受控实验任务", exact: true }).click();
-  const overview = page.getByRole("dialog", { name: "悬赏任务详情", exact: true });
+  const overview = page.getByRole("dialog", { name: "VC 悬赏详情", exact: true });
   await expect(overview.getByRole("region", { name: "事项内容", exact: true })).toContainText("任务授权可见的交付要求");
   await overview.getByRole("button", { name: "关闭弹窗", exact: true }).click();
   await page.route("**/bounties/bounty/detail/", (route) =>

@@ -77,3 +77,31 @@
   background: color-mix(in srgb, var(--label-emerald-bg) 45%, var(--background-color-surface-1));
   color: var(--label-emerald-text);
 }
+
+.lab-page[data-lab-section="quality"],
+.lab-navigation-item[data-lab-section="quality"] {
+  --lab-section-bg: var(--label-pink-bg);
+  --lab-section-text: var(--label-pink-text);
+  --lab-section-border: var(--label-pink-border);
+}
+
+.lab-page[data-lab-section="planning"],
+.lab-navigation-item[data-lab-section="planning"] {
+  --lab-section-bg: var(--label-purple-bg);
+  --lab-section-text: var(--label-purple-text);
+  --lab-section-border: var(--label-purple-border);
+}
+
+.lab-page[data-lab-section="participation"],
+.lab-navigation-item[data-lab-section="participation"] {
+  --lab-section-bg: var(--label-blue-bg);
+  --lab-section-text: var(--label-blue-text);
+  --lab-section-border: var(--label-blue-border);
+}
+
+.lab-page[data-lab-section="cash"],
+.lab-navigation-item[data-lab-section="cash"] {
+  --lab-section-bg: var(--label-orange-bg);
+  --lab-section-text: var(--label-orange-text);
+  --lab-section-border: var(--label-orange-border);
+}

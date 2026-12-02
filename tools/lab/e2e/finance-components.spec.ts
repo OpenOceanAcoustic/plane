@@ -184,7 +184,7 @@ test.beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), "lab-finance-browser-"));
   const require = createRequire(resolve("apps/web/package.json"));
   const { build } = require("esbuild") as typeof import("esbuild");
-  const source = `import React from 'react'; import { createRoot } from 'react-dom/client'; import { MemoryRouter } from 'react-router'; import { observer } from 'mobx-react'; import { LabStore } from '${resolve("packages/shared-state/src/lab.store.ts")}'; import { LabFinance } from '${resolve("apps/web/core/components/lab/finance.tsx")}'; import { LabMarket } from '${resolve("apps/web/core/components/lab/market.tsx")}'; import { LabPlannerBoard } from '${resolve("apps/web/core/components/lab/planner.tsx")}'; import { LabLedger } from '${resolve("apps/web/core/components/lab/ledger.tsx")}'; import { LabBountyWorkflow } from '${resolve("apps/web/core/components/lab/workflow.tsx")}'; const config = window.labConfig; const store = new LabStore('', 'test'); store.planner = config.planner; store.bounties = config.bounties; const Count = observer(() => <output aria-label="规划事项数量">{store.planner?.items.length}</output>); const view = config.view; createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={[config.route || '/test/lab/bounties']}><Count />{view === 'market' ? <LabMarket store={store} /> : view === 'planner' ? <LabPlannerBoard store={store} schedule={() => {}} /> : view === 'ledger' ? <LabLedger store={store} projectId="" /> : view === 'workflow' ? <LabBountyWorkflow store={store} bounty={config.bounties[0]} /> : <LabFinance store={store} />}</MemoryRouter>);`;
+  const source = `import { LabProjectQuality } from '${resolve("apps/web/core/components/lab/project-quality.tsx")}'; import React from 'react'; import { createRoot } from 'react-dom/client'; import { MemoryRouter } from 'react-router'; import { observer } from 'mobx-react'; import { LabStore } from '${resolve("packages/shared-state/src/lab.store.ts")}'; import { LabFinance } from '${resolve("apps/web/core/components/lab/finance.tsx")}'; import { LabMarket } from '${resolve("apps/web/core/components/lab/market.tsx")}'; import { LabPlannerBoard } from '${resolve("apps/web/core/components/lab/planner.tsx")}'; import { LabLedger } from '${resolve("apps/web/core/components/lab/ledger.tsx")}'; import { LabBountyWorkflow } from '${resolve("apps/web/core/components/lab/workflow.tsx")}'; const config = window.labConfig; const store = new LabStore('', 'test'); store.planner = config.planner; store.bounties = config.bounties; const Count = observer(() => <output aria-label="规划事项数量">{store.planner?.items.length}</output>); const view = config.view; createRoot(document.getElementById('root')).render(<MemoryRouter initialEntries={[config.route || '/test/lab/bounties']}><Count />{view === 'quality' ? <LabProjectQuality store={store} refreshKey={0} /> : view === 'market' ? <LabMarket store={store} /> : view === 'planner' ? <LabPlannerBoard store={store} schedule={() => {}} /> : view === 'ledger' ? <LabLedger store={store} projectId="" /> : view === 'workflow' ? <LabBountyWorkflow store={store} bounty={config.bounties[0]} /> : <LabFinance store={store} />}</MemoryRouter>);`;
   await build({
     stdin: {
       contents: source,
@@ -205,7 +205,11 @@ test.beforeAll(async () => {
     const file = request.url === "/app.js" ? "app.js" : request.url === "/app.css" ? "app.css" : null;
     response.setHeader(
       "Content-Type",
-      file === "app.js" ? "text/javascript" : file === "app.css" ? "text/css" : "text/html"
+      file === "app.js"
+        ? "text/javascript; charset=utf-8"
+        : file === "app.css"
+          ? "text/css; charset=utf-8"
+          : "text/html; charset=utf-8"
     );
     if (file) {
       response.end(await readFile(join(directory, file)));
@@ -236,7 +240,8 @@ async function mount(
   route = "/test/lab/bounties",
   customPlanner = planner,
   targetOrigin = origin,
-  customBounties: LabBounty[] = [bounty]
+  customBounties: LabBounty[] = [bounty],
+  dailyDefaults = false
 ) {
   await page.addInitScript(
     (config) => {
@@ -248,6 +253,10 @@ async function mount(
     console.error("component browser error:", error.message);
   });
   await page.goto(targetOrigin);
+  if (view === "finance" && !dailyDefaults) {
+    await page.getByText("贡献、奖励与资金管理", { exact: true }).click();
+    await page.getByRole("button", { name: "真实余额与到账", exact: true }).click();
+  }
 }
 async function common(page: import("@playwright/test").Page, bounties: LabBounty[] = [bounty]) {
   await page.route("**/auth/get-csrf-token/", (route) => route.fulfill({ json: { csrf_token: "test" } }));
@@ -2044,7 +2053,7 @@ test("financial new budgets and opening balances do not inherit an unrelated acc
   await common(page);
   await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: financialLimitOverview() }));
   await mount(page, "finance");
-  await page.getByRole("button", { name: "设置 VC 预算", exact: true }).click();
+  await page.getByRole("button", { name: /^(设置|追加) VC 预算$/ }).click();
   let dialog = page.getByRole("dialog");
   await dialog.getByLabel("VC 预算", { exact: true }).fill("1000000.00");
   await expect(dialog.getByRole("alert")).toHaveCount(0);
@@ -2053,4 +2062,664 @@ test("financial new budgets and opening balances do not inherit an unrelated acc
   dialog = page.getByRole("dialog");
   await dialog.getByLabel("期初实际余额（元）").fill("1000000.00");
   await expect(dialog.getByRole("alert")).toHaveCount(0);
+});
+
+test("startup budget compiles expense rows with exact totals and retains historical versions", async ({ page }) => {
+  await common(page);
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+  const versions: Record<string, unknown>[] = [];
+  let submitted: Record<string, unknown> | undefined;
+  await page.route("**/lab/finance/project-budgets/*/", async (route) => {
+    if (route.request().method() === "POST") {
+      submitted = route.request().postDataJSON() as Record<string, unknown>;
+      const row = {
+        ...submitted,
+        id: `budget-${versions.length + 1}`,
+        project_id: projectId,
+        version: versions.length + 1,
+        total: "0.30",
+        subtotals: {},
+        actor: "负责人",
+        created_at: "2026-10-18T08:00:00Z",
+      };
+      versions.unshift(row);
+      return route.fulfill({ status: 201, json: row });
+    }
+    return route.fulfill({ json: { project_id: projectId, can_edit: true, versions } });
+  });
+  await mount(page, "finance", `/test/lab/finance?project_id=${projectId}`);
+  await page.getByRole("button", { name: "项目启动预算", exact: true }).click();
+  await page.getByRole("button", { name: "编制预算", exact: true }).click();
+  await page.getByLabel("第1项预算金额", { exact: true }).fill("0.10");
+  await page.getByLabel("第2项预算金额", { exact: true }).fill("0.20");
+  await expect(page.getByLabel("预算合计", { exact: true })).toHaveText("0.30");
+  await page.getByLabel("编制／调整说明", { exact: true }).fill("项目启动费用");
+  await page.getByRole("button", { name: "保存预算", exact: true }).click();
+  await expect(page.getByRole("button", { name: "调整预算", exact: true })).toBeVisible();
+  expect(submitted).toMatchObject({ expected_version: 0, reason: "项目启动费用", request_key: expect.any(String) });
+  expect(submitted?.items).toHaveLength(4);
+  await page.getByRole("button", { name: "调整预算", exact: true }).click();
+  await page.getByLabel("第1项预算金额", { exact: true }).fill("-1");
+  await expect(page.getByRole("button", { name: "保存预算", exact: true })).toBeDisabled();
+  await page.getByLabel("第1项预算金额", { exact: true }).fill("1.001");
+  await expect(page.getByRole("button", { name: "保存预算", exact: true })).toBeDisabled();
+  await page.getByLabel("第1项预算金额", { exact: true }).fill("1.00");
+  await page.getByLabel("编制／调整说明", { exact: true }).fill("调整劳务费");
+  await page.getByRole("button", { name: "保存预算", exact: true }).click();
+  await page.getByLabel("预算版本", { exact: true }).selectOption("1");
+  await expect(page.getByLabel("预算合计", { exact: true })).toHaveText("0.30");
+  await expect(page.getByText("项目启动费用", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "调整预算", exact: true }).click();
+  await expect(page.getByLabel("第1项预算金额", { exact: true })).toHaveValue("1.00");
+});
+
+test("startup budget requires a project and respects read-only finance access", async ({ page }) => {
+  await common(page);
+  const data = overview();
+  data.projects[0]!.permissions = ["view"];
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: data }));
+  await page.route("**/lab/finance/project-budgets/*/", (route) =>
+    route.fulfill({
+      json: {
+        project_id: projectId,
+        can_edit: false,
+        versions: [],
+      },
+    })
+  );
+  await mount(page, "finance");
+  await page.getByRole("button", { name: "项目启动预算", exact: true }).click();
+  await expect(page.getByText("尚未编制项目启动预算", { exact: true })).toBeVisible();
+  await page.getByLabel("资金项目", { exact: true }).selectOption(projectId);
+  await expect(page.getByText("尚未编制项目启动预算", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "编制预算", exact: true })).toHaveCount(0);
+});
+
+test("startup budget preserves a conflicting draft until explicitly reloaded", async ({ page }) => {
+  await common(page);
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+  let conflicting = false;
+  await page.route("**/lab/finance/project-budgets/*/", (route) => {
+    if (route.request().method() === "POST") {
+      conflicting = true;
+      return route.fulfill({ status: 409, json: { detail: "预算已有新版本，请刷新后重新编辑" } });
+    }
+    return route.fulfill({
+      json: {
+        project_id: projectId,
+        can_edit: true,
+        versions: conflicting
+          ? [
+              {
+                id: "other-budget",
+                project_id: projectId,
+                version: 1,
+                total: "50.00",
+                subtotals: {},
+                items: [{ category: "labor", name: "新预算", amount: "50.00", note: "" }],
+                reason: "他人编制",
+                actor: "负责人",
+                created_at: "2026-10-18T08:00:00Z",
+              },
+            ]
+          : [],
+      },
+    });
+  });
+  await mount(page, "finance", `/test/lab/finance?project_id=${projectId}`);
+  await page.getByRole("button", { name: "项目启动预算", exact: true }).click();
+  await page.getByRole("button", { name: "编制预算", exact: true }).click();
+  await page.getByLabel("第1项预算金额", { exact: true }).fill("100");
+  await page.getByLabel("编制／调整说明", { exact: true }).fill("本人草稿");
+  await page.getByRole("button", { name: "保存预算", exact: true }).click();
+  await expect(page.getByRole("button", { name: "重新载入最新预算", exact: true })).toBeVisible();
+  await expect(page.getByLabel("第1项预算金额", { exact: true })).toHaveValue("100");
+  await expect(page.getByRole("button", { name: "保存预算", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "重新载入最新预算", exact: true }).click();
+  await expect(page.getByLabel("第1项预算金额", { exact: true })).toHaveValue("50.00");
+});
+
+function managementFixture() {
+  return {
+    today: "2026-10-19",
+    project_id: projectId,
+    funding_id: "99999999-1111-4111-8111-111111111111",
+    user_id: memberId,
+    can_view_finance: true,
+    can_record: true,
+    can_approve: true,
+    can_audit: true,
+    can_recover: true,
+    can_pay: true,
+    closed: false,
+    records: [] as Record<string, unknown>[],
+    members: [{ id: memberId, name: "成员甲" }],
+    accounts: [{ id: "project-account", label: "项目资金", available: "10.00" }],
+    summary: null,
+    categories: [],
+  };
+}
+
+for (const result of ["approved", "rejected"] as const) {
+  test(`cost review defaults to approval and accepts empty notes for ${result}`, async ({ page }) => {
+    await common(page);
+    const data = managementFixture();
+    data.records = [
+      {
+        id: "review-cost",
+        version_id: "cost-v1",
+        kind: "cost",
+        version: 1,
+        state: "submitted",
+        actor: "成员甲",
+        data: {
+          category: "labor",
+          user_id: memberId,
+          user_name: "成员甲",
+          date: "2026-10-19",
+          hours: "2.00",
+          rate: "150.00",
+          amount: "300.00",
+          work: "财务模块测试",
+        },
+      },
+    ];
+    let submitted: Record<string, unknown> | undefined;
+    await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+    await page.route("**/lab/projects/*/finance-management/", (route) => {
+      if (route.request().method() === "POST") {
+        submitted = route.request().postDataJSON();
+        data.records[0]!.state = result;
+        return route.fulfill({ status: 201, json: {} });
+      }
+      return route.fulfill({ json: data });
+    });
+    await mount(page, "finance", `/test/lab/finance?project_id=${projectId}`);
+    await page.getByRole("button", { name: "项目经费与成本", exact: true }).click();
+    await page.getByRole("button", { name: "工时与费用", exact: true }).click();
+    await page.getByRole("button", { name: "审核", exact: true }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByLabel("审核结果", { exact: true })).toHaveValue("approved");
+    await expect(dialog.getByLabel("审核意见", { exact: true })).toHaveValue("");
+    await expect(dialog.getByLabel("操作说明", { exact: true })).toHaveValue("");
+    if (result === "rejected") await dialog.getByLabel("审核结果", { exact: true }).selectOption("rejected");
+    await dialog.getByRole("button", { name: result === "approved" ? "确认通过" : "确认退回", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    expect(submitted).toMatchObject({ action: "review", reason: "", data: { result, note: "" } });
+  });
+}
+
+test("labor defaults to today and multiplies a week with optional notes empty", async ({ page }) => {
+  await common(page);
+  const data = managementFixture();
+  let submitted: Record<string, unknown> | undefined;
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+  await page.route("**/lab/projects/*/finance-management/", (route) => {
+    if (route.request().method() === "POST") {
+      submitted = route.request().postDataJSON();
+      return route.fulfill({ status: 201, json: {} });
+    }
+    return route.fulfill({ json: data });
+  });
+  await mount(page, "finance", `/test/lab/finance?project_id=${projectId}`);
+  await page.getByRole("button", { name: "项目经费与成本", exact: true }).click();
+  await page.getByRole("button", { name: "工时与费用", exact: true }).click();
+  await page.getByRole("button", { name: "登记工时／费用", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("发生日期", { exact: true })).toHaveValue("2026-10-19");
+  await dialog.getByLabel("工作内容／费用事项", { exact: true }).fill("本周财务开发");
+  await dialog.getByLabel("工时 成员甲", { exact: true }).fill("5x8");
+  await dialog.getByLabel("工时单价 成员甲", { exact: true }).fill("150");
+  await expect(dialog.getByLabel("结束日期", { exact: true })).toHaveValue("2026-10-23");
+  await expect(dialog.getByLabel("合计 成员甲", { exact: true })).toHaveText("6000.00");
+  await dialog.getByLabel("结束日期", { exact: true }).fill("2026-10-20");
+  await expect(dialog.getByRole("button", { name: "保存", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("alert")).toContainText("工时超出所选期间");
+  await dialog.getByLabel("结束日期", { exact: true }).fill("2026-10-23");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(submitted).toMatchObject({
+    reason: "",
+    action: "save",
+    data: {
+      date: "2026-10-19",
+      end_date: "2026-10-23",
+      hours: "5x8",
+      rate: "150",
+      evidence: "",
+    },
+  });
+});
+
+test("multi-person labor totals each person and preserves the whole draft on rejection", async ({ page }) => {
+  await common(page);
+  const data = managementFixture();
+  const secondId = "55555555-5555-4555-8555-555555555555";
+  data.members.push({ id: secondId, name: "成员乙" });
+  let submitted: Record<string, unknown> | undefined;
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+  await page.route("**/lab/projects/*/finance-management/", (route) => {
+    if (route.request().method() === "POST") {
+      submitted = route.request().postDataJSON();
+      return route.fulfill({ status: 400, json: { error: "成员资料已变化" } });
+    }
+    return route.fulfill({ json: data });
+  });
+  await mount(page, "finance", `/test/lab/finance?project_id=${projectId}`);
+  await page.getByRole("button", { name: "项目经费与成本", exact: true }).click();
+  await page.getByRole("button", { name: "工时与费用", exact: true }).click();
+  await page.getByRole("button", { name: "登记工时／费用", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "多人", exact: true }).click();
+  await dialog.getByRole("button", { name: "添加成员", exact: true }).click();
+  await dialog.getByLabel("工作内容／费用事项", { exact: true }).fill("多人开发");
+  await dialog.getByLabel("工时 成员甲", { exact: true }).fill("5×8");
+  await dialog.getByLabel("工时单价 成员甲", { exact: true }).fill("150");
+  await dialog.getByLabel("工时 成员乙", { exact: true }).fill("5*6");
+  await dialog.getByLabel("工时单价 成员乙", { exact: true }).fill("100.10");
+  await expect(dialog.getByLabel("合计 成员乙", { exact: true })).toHaveText("3003.00");
+  await expect(dialog.getByLabel("工时最终合计", { exact: true })).toHaveText("9003.00");
+
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(dialog.getByRole("alert")).toContainText("成员资料已变化");
+  await expect(dialog.getByLabel("工时 成员甲", { exact: true })).toHaveValue("5×8");
+  await expect(dialog.getByLabel("工时 成员乙", { exact: true })).toHaveValue("5*6");
+  expect(submitted).toMatchObject({
+    action: "save-batch",
+    data: {
+      lines: [
+        { user_id: memberId, hours: "5×8", rate: "150" },
+        { user_id: secondId, hours: "5*6", rate: "100.10" },
+      ],
+    },
+  });
+});
+
+test("labor creates a reusable team and loads its members into the grid", async ({ page }) => {
+  await common(page);
+  const data = managementFixture();
+  data.members.push({ id: "55555555-5555-4555-8555-555555555555", name: "成员乙" });
+  let saved: Record<string, unknown> | undefined;
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+  await page.route("**/lab/projects/*/finance-management/", (route) => route.fulfill({ json: data }));
+  await page.route("**/lab/projects/*/labor-teams/", (route) => {
+    saved = route.request().postDataJSON();
+    return route.fulfill({ status: 201, json: { id: saved!.record_id, version: 1, data: saved!.data } });
+  });
+  await mount(page, "finance", `/test/lab/finance?project_id=${projectId}`);
+  await page.getByRole("button", { name: "项目经费与成本", exact: true }).click();
+  await page.getByRole("button", { name: "工时与费用", exact: true }).click();
+  await page.getByRole("button", { name: "登记工时／费用", exact: true }).click();
+  await page.getByRole("button", { name: "团队", exact: true }).click();
+  await page.getByRole("button", { name: "新建团队", exact: true }).click();
+  const teamDialog = page.getByRole("dialog");
+  await teamDialog.getByLabel("团队名称", { exact: true }).fill("APP研发组");
+  await teamDialog.getByRole("checkbox", { name: "成员甲", exact: true }).check();
+  await teamDialog.getByRole("checkbox", { name: "成员乙", exact: true }).check();
+  await teamDialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByRole("dialog")).toContainText("登记工时与费用");
+  await expect(page.getByLabel("团队", { exact: true })).toHaveValue(String(saved!.record_id));
+  await expect(page.getByRole("table", { name: "成员工时明细" }).getByRole("row")).toHaveCount(4);
+  expect(saved).toMatchObject({ data: { name: "APP研发组", member_ids: [memberId, data.members[1]!.id] } });
+});
+
+test("management compiles contract funding and keeps actual receipts independent", async ({ page }) => {
+  await common(page);
+  const data = managementFixture();
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+  let submitted: Record<string, unknown> | undefined;
+  await page.route("**/lab/projects/*/finance-management/", (route) => {
+    if (route.request().method() === "POST") {
+      submitted = route.request().postDataJSON() as Record<string, unknown>;
+      data.records = [
+        { id: data.funding_id, kind: "funding", version: 1, state: "confirmed", actor: "负责人", data: submitted.data },
+      ];
+      return route.fulfill({ status: 201, json: data.records[0] });
+    }
+    return route.fulfill({ json: data });
+  });
+  await mount(page, "finance", `/test/lab/finance?project_id=${projectId}`, planner, httpOrigin);
+  await page.getByRole("button", { name: "项目经费与成本", exact: true }).click();
+  await page.getByRole("button", { name: "核定项目经费", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("项目类型", { exact: true }).selectOption("external");
+  await dialog.getByLabel("核定项目经费（元）", { exact: true }).fill("10000");
+  await dialog.getByLabel("核定预算（元）", { exact: true }).fill("8000");
+  await dialog.getByLabel("合同／内部决议依据", { exact: true }).fill("双方签订合同");
+  await dialog.getByLabel("操作说明", { exact: true }).fill("核定初始经费");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(page.getByText("核定依据：双方签订合同", { exact: true })).toBeVisible();
+  expect(submitted).toMatchObject({
+    kind: "funding",
+    action: "save",
+    expected_version: 0,
+    request_key: expect.any(String),
+    data: { funding_amount: "10000", budget_amount: "8000", source_type: "external" },
+  });
+});
+
+test("management travel reimbursement adds actual spending and separately rounded allowances", async ({ page }) => {
+  await common(page);
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+  const data = managementFixture();
+  let submitted: Record<string, unknown> | undefined;
+  await page.route("**/lab/projects/*/finance-management/", (route) => {
+    if (route.request().method() === "POST") {
+      submitted = route.request().postDataJSON();
+      return route.fulfill({ status: 201, json: {} });
+    }
+    return route.fulfill({ json: data });
+  });
+  await mount(page, "finance", `/test/lab/finance?project_id=${projectId}`);
+  await page.getByRole("button", { name: "项目经费与成本", exact: true }).click();
+  await page.getByRole("button", { name: "工资与报销", exact: true }).click();
+  await page.getByRole("button", { name: "申请报销", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("费用类别", { exact: true })).toHaveValue("travel");
+  await dialog.getByLabel("发生日期", { exact: true }).fill("2026-10-18");
+  await dialog.getByLabel("工作内容／费用事项", { exact: true }).fill("外场测试交通与食宿");
+  await dialog.getByLabel("实际费用（元）", { exact: true }).fill("200.10");
+  await dialog.getByLabel("出差天数", { exact: true }).fill("2");
+  await dialog.getByLabel("每日交通补助（元）", { exact: true }).fill("30");
+  await dialog.getByLabel("每日餐费补助（元）", { exact: true }).fill("50");
+  await expect(dialog.getByLabel("本次费用合计", { exact: true })).toHaveText("合计：360.10 元");
+  await dialog.getByLabel("费用凭证／依据", { exact: true }).fill("交通票据与出差审批单");
+  await dialog.getByLabel("操作说明", { exact: true }).fill("登记实际报销");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(submitted).toMatchObject({
+    kind: "cost",
+    data: {
+      category: "travel",
+      user_id: memberId,
+      actual_amount: "200.10",
+      days: "2",
+      transport_rate: "30",
+      meal_rate: "50",
+    },
+  });
+});
+
+test("management payroll prevents payment above the real project account balance", async ({ page }) => {
+  await common(page);
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+  const data = managementFixture();
+  data.records = [
+    {
+      id: "payroll",
+      version_id: "payroll-v1",
+      version: 1,
+      kind: "payroll",
+      state: "ready",
+      actor: "负责人",
+      data: {
+        user_id: memberId,
+        user_name: "成员甲",
+        start: "2026-10-01",
+        end: "2026-10-31",
+        amount: "800.00",
+        hours: "8.00",
+        lines: [],
+      },
+    },
+  ];
+  await page.route("**/lab/projects/*/finance-management/", (route) => route.fulfill({ json: data }));
+  await mount(page, "finance", `/test/lab/finance?project_id=${projectId}`);
+  await page.getByRole("button", { name: "项目经费与成本", exact: true }).click();
+  await page.getByRole("button", { name: "工资与报销", exact: true }).click();
+  await page.getByRole("button", { name: "登记支付", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("项目资金账户", { exact: true }).selectOption("project-account");
+  await expect(dialog.getByText(/项目可用资金不足：/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "确认登记支付", exact: true })).toBeDisabled();
+});
+
+function qualityFixture() {
+  return {
+    project_id: projectId,
+    plan_id: "quality-plan",
+    can_edit: true,
+    can_review: true,
+    members: [{ id: memberId, name: "成员甲" }],
+    records: [] as Record<string, unknown>[],
+    catalog: [
+      {
+        key: "requirements",
+        stage: "development",
+        label: "需求规格说明",
+        sections: ["功能需求", "性能指标", "验收条件"],
+      },
+      { key: "test-report", stage: "testing", label: "测试报告", sections: ["测试结果", "测试结论"] },
+    ],
+  };
+}
+
+/* oxlint-disable no-await-in-loop -- Check each navigation result before changing the shared page or viewport. */
+test("daily finance starts with yuan budget and exposes direct labor without VC setup", async ({ page }) => {
+  await common(page);
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+  await page.route("**/lab/finance/project-budgets/*/", (route) =>
+    route.fulfill({ json: { can_edit: true, versions: [] } })
+  );
+  await page.route("**/lab/projects/*/finance-management/", (route) => route.fulfill({ json: managementFixture() }));
+  await mount(page, "finance", `/test/lab/finance?project_id=${projectId}`, planner, origin, [bounty], true);
+  await expect(page.getByRole("button", { name: "编制预算", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "设置 VC 预算", exact: true })).not.toBeVisible();
+  const navigation = page.getByRole("navigation", { name: "资金账视图", exact: true });
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    for (const [label, heading] of [
+      ["项目经费与成本", "经费核定"],
+      ["工时与费用", "工时与执行成本"],
+      ["工资与报销", "项目工资单"],
+      ["财务审计", "财务审计"],
+    ]) {
+      const button = navigation.getByRole("button", { name: label, exact: true });
+      await button.click();
+      await expect(button).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByRole("heading", { name: heading, exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: label, exact: true })).toHaveCount(1);
+      await expect(page.getByRole("button", { name: "导出财务报表", exact: true })).toBeVisible();
+      await expect(page.getByRole("button", { name: "经费与预算执行", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "工时与执行成本", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "工资及报销", exact: true })).toHaveCount(0);
+    }
+  }
+  await page.getByRole("button", { name: "工时与费用", exact: true }).click();
+  await page.getByRole("button", { name: "登记工时／费用", exact: true }).click();
+  await expect(page.getByRole("button", { name: "团队", exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(
+    true
+  );
+});
+
+/* oxlint-enable no-await-in-loop */
+
+test("startup budget preserves structured calculation and rounds currency exactly", async ({ page }) => {
+  await common(page);
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+  let body: Record<string, unknown> | undefined;
+  await page.route("**/lab/finance/project-budgets/*/", (route) => {
+    if (route.request().method() === "POST") {
+      body = route.request().postDataJSON();
+      return route.fulfill({ status: 201, json: {} });
+    }
+    return route.fulfill({ json: { can_edit: true, versions: [] } });
+  });
+  await mount(page, "finance", `/test/lab/finance?project_id=${projectId}`, planner, origin, [bounty], true);
+  await page.getByRole("button", { name: "编制预算", exact: true }).click();
+  await page.getByLabel("第1项计价方式", { exact: true }).selectOption("calculation");
+  await page.getByLabel("第1项数量", { exact: true }).fill("2.5");
+  await page.getByLabel("第1项单价", { exact: true }).fill("1.99");
+  await expect(page.getByLabel("第1项预算金额", { exact: true })).toHaveValue("4.98");
+  await page.getByLabel("编制／调整说明", { exact: true }).fill("按工时测算");
+  await page.getByRole("button", { name: "保存预算", exact: true }).click();
+  await expect.poll(() => body).toBeTruthy();
+  expect((body?.items as Record<string, unknown>[])[0]).toMatchObject({
+    quantity: "2.5",
+    unit_price: "1.99",
+    unit: "小时",
+    amount: "4.98",
+  });
+});
+
+test("empty payment account gives a funding action while preserving the payment draft", async ({ page }) => {
+  await common(page);
+  await page.route("**/lab/finance/overview/**", (route) => route.fulfill({ json: overview() }));
+  const data = managementFixture();
+  data.accounts = [];
+  data.records = [
+    {
+      id: "payroll-empty",
+      kind: "payroll",
+      version: 1,
+      state: "ready",
+      data: {
+        user_id: memberId,
+        user_name: "成员甲",
+        amount: "300.00",
+        start: "2026-10-01",
+        end: "2026-10-31",
+        lines: [],
+      },
+    },
+  ];
+  await page.route("**/lab/projects/*/finance-management/", (route) => route.fulfill({ json: data }));
+  await mount(
+    page,
+    "finance",
+    `/test/lab/finance?project_id=${projectId}&finance_view=payroll`,
+    planner,
+    origin,
+    [bounty],
+    true
+  );
+  await page.getByRole("button", { name: "登记支付", exact: true }).click();
+  const payment = page.getByRole("dialog", { name: "登记实际支付", exact: true });
+  await expect(payment.getByText("暂无可用项目资金账户", { exact: true })).toBeVisible();
+  await payment.getByLabel("支付流水号", { exact: true }).fill("draft-reference");
+  await payment.getByRole("button", { name: "录入期初余额", exact: true }).click();
+  const funding = page.getByRole("dialog", { name: "录入期初余额", exact: true });
+  await expect(funding.getByLabel("资金归属", { exact: true })).toHaveValue(projectId);
+  await expect(funding.getByLabel("账户类型", { exact: true })).toHaveValue("project");
+  await funding.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(payment.getByLabel("支付流水号", { exact: true })).toHaveValue("draft-reference");
+});
+
+test("quality overview filters missing documents and version changes without counting stale approval", async ({
+  page,
+}) => {
+  await common(page);
+  const data = qualityFixture();
+  data.records = [
+    {
+      id: "req-stale",
+      kind: "artifact",
+      state: "approved",
+      version: 2,
+      document_current: false,
+      document_status: "updated",
+      data: { category: "requirements", title: "过期资料" },
+    },
+  ];
+  await page.route("**/lab/projects/*/quality/", (route) => route.fulfill({ json: data }));
+  await mount(page, "quality", `/test/lab/quality?project_id=${projectId}`);
+  await expect(page.getByText("已通过资料类别：0 / 3", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: /待复审\s*1/ }).click();
+  await expect(page.getByText("内容已更新，待复审", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "编制项目计划", exact: true })).not.toBeVisible();
+  await page.getByRole("button", { name: /未登记\s*2/ }).click();
+  await expect(page.getByText("过期资料", { exact: true })).not.toBeVisible();
+  await expect(page.getByRole("button", { name: "编制项目计划", exact: true })).toBeVisible();
+});
+
+test("quality project plan saves assignments dates requirements and technical route", async ({ page }) => {
+  await common(page);
+  const data = qualityFixture();
+  let submitted: Record<string, unknown> | undefined;
+  await page.route("**/lab/projects/*/quality/", (route) => {
+    if (route.request().method() === "POST") {
+      submitted = route.request().postDataJSON();
+      data.records = [
+        {
+          id: data.plan_id,
+          version: 1,
+          kind: "plan",
+          state: "draft",
+          actor: "负责人",
+          data: submitted!.data,
+          document_current: true,
+        },
+      ];
+      return route.fulfill({ status: 201, json: data.records[0] });
+    }
+    return route.fulfill({ json: data });
+  });
+  await mount(page, "quality", `/test/lab/quality?project_id=${projectId}`);
+  await page.getByRole("button", { name: "编制项目计划", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("项目要求", { exact: true }).fill("完成声学样本处理与复核");
+  await dialog.getByLabel("技术路径", { exact: true }).fill("建模、实验、误差分析");
+  await dialog.getByLabel("第1项项目成员", { exact: true }).selectOption(memberId);
+  await dialog.getByLabel("第1项职责与分工", { exact: true }).fill("模型开发");
+  await dialog.getByLabel("第1项开始日期", { exact: true }).fill("2026-10-18");
+  await dialog.getByLabel("第1项结束日期", { exact: true }).fill("2026-11-01");
+  await dialog.getByLabel("操作说明", { exact: true }).fill("提交初始项目计划");
+  await dialog.getByRole("button", { name: "保存草稿", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "项目计划", exact: true }).click();
+  await expect(page.getByText("建模、实验、误差分析", { exact: true })).toBeVisible();
+  expect(submitted).toMatchObject({
+    kind: "plan",
+    data: {
+      requirements: "完成声学样本处理与复核",
+      technical_route: "建模、实验、误差分析",
+      assignments: [{ user_id: memberId, work: "模型开发", start: "2026-10-18", end: "2026-11-01" }],
+    },
+  });
+});
+
+test("quality requirement templates can be authored and changed approved documents require review", async ({
+  page,
+}) => {
+  await common(page);
+  const data = qualityFixture();
+  let submitted: Record<string, unknown> | undefined;
+  await page.route("**/lab/projects/*/quality/", (route) => {
+    if (route.request().method() === "POST") {
+      submitted = route.request().postDataJSON();
+      return route.fulfill({ status: 201, json: {} });
+    }
+    return route.fulfill({ json: data });
+  });
+  await mount(page, "quality", `/test/lab/quality?project_id=${projectId}`);
+  await page.getByRole("button", { name: "需求与开发", exact: true }).click();
+  await page
+    .getByRole("row")
+    .filter({ hasText: "需求规格说明" })
+    .getByRole("button", { name: "新增资料", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("资料内容", { exact: true })).toContainText("功能需求");
+  await dialog.getByLabel("资料内容", { exact: true }).fill("功能：声学计算\n验收：误差低于约定指标");
+  await dialog.getByLabel("操作说明", { exact: true }).fill("编写需规初稿");
+  await dialog.getByRole("button", { name: "保存草稿", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(submitted).toMatchObject({ kind: "artifact", data: { category: "requirements", title: "需求规格说明" } });
+  data.records = [
+    {
+      id: "requirements",
+      version: 2,
+      kind: "artifact",
+      state: "approved",
+      document_current: false,
+      actor: "负责人",
+      data: { category: "requirements", title: "需求规格说明" },
+    },
+  ];
+  await page.reload();
+  await page.getByRole("button", { name: "需求与开发", exact: true }).click();
+  await expect(page.getByText("文档已更新或不可用，待复审", { exact: true })).toBeVisible();
+  await expect(page.getByText("已通过资料类别：0 / 3", { exact: true })).toBeVisible();
 });

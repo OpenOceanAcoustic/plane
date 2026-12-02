@@ -6,6 +6,7 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties } from "react";
 import { observer } from "mobx-react";
+import { ArrowRight } from "lucide-react";
 import { useSearchParams } from "react-router";
 import { v4 as uuidv4 } from "uuid";
 import { useSWRConfig } from "swr";
@@ -19,6 +20,7 @@ import { LabBountyMaterials } from "./bounty-materials";
 import { LabBountyImportance } from "./bounty-importance";
 import { LabBountyPublish } from "./bounty-publish";
 import { LabVCWallets } from "./vc-wallets";
+import { VCCalculator } from "./vc-calculator";
 // oxlint-disable-next-line import/no-unassigned-import -- local financial and task surfaces
 import "./finance-market.css";
 
@@ -33,6 +35,21 @@ const labels: Record<string, string> = {
   rejected: "不通过",
   done: "完成",
   cancelled: "已取消",
+};
+const bountyStep = (bounty: LabBounty, mine: LabBounty["allocations"][number] | undefined) => {
+  if (["review", "acceptance_review", "done"].includes(bounty.status)) return 4;
+  if (mine?.confirmed && ["active", "rework", "partial"].includes(bounty.status)) return 3;
+  if (mine?.approved && !mine.confirmed) return 2;
+  if (bounty.has_quote || mine) return 1;
+  return 0;
+};
+const bountyCta = (bounty: LabBounty, mine: LabBounty["allocations"][number] | undefined) => {
+  const step = bountyStep(bounty, mine);
+  if (step === 4) return "查看验收";
+  if (step === 3) return "提交交付";
+  if (step === 2) return "确认参与";
+  if (step === 1) return bounty.has_quote ? "继续报价" : "等待负责人批准";
+  return bounty.is_lead ? "查看详情" : "查看并参与";
 };
 const bountyCardStyle = (color?: string | null): CSSProperties =>
   ({
@@ -59,6 +76,7 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
   }>();
   const [deleting, setDeleting] = useState<LabBounty>();
   const [walletsOpen, setWalletsOpen] = useState(false);
+  const [calculatorOpen, setCalculatorOpen] = useState(false);
   useEffect(() => {
     void store.execute(store.loadMarket);
   }, [store]);
@@ -130,10 +148,13 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
     <div className="lab-market flex flex-col gap-5">
       <div className="flex flex-wrap items-center gap-2">
         <Button disabled={!planner.projects.length} onClick={() => setMode("publish")}>
-          发布悬赏
+          发布 VC 悬赏
         </Button>
         <Button variant="neutral-primary" onClick={() => setWalletsOpen(true)}>
-          我的 VC
+          我的贡献点
+        </Button>
+        <Button variant="neutral-primary" onClick={() => setCalculatorOpen(true)}>
+          VC 计算示例
         </Button>
         <select
           aria-label="按项目查看"
@@ -141,7 +162,7 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
           value={projectFilter}
           onChange={(event) => setProjectFilter(event.target.value)}
         >
-          <option value="">全实验室公开悬赏</option>
+          <option value="">公开 VC 悬赏</option>
           {Array.from(
             new Map(
               [
@@ -157,6 +178,7 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
         </select>
       </div>
       {walletsOpen && <LabVCWallets store={store} onClose={() => setWalletsOpen(false)} />}
+      {calculatorOpen && <VCCalculator onClose={() => setCalculatorOpen(false)} />}
       {store.todos.length > 0 && (
         <section className="lab-market-todos rounded-lg border border-subtle bg-layer-1 p-4">
           <h2 className="mb-2 text-14 font-semibold">我的待办</h2>
@@ -175,12 +197,12 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
           </div>
         </section>
       )}
-      <nav aria-label="悬赏筛选" className="lab-market-tabs flex gap-2">
+      <nav aria-label="VC 悬赏筛选" className="lab-market-tabs flex gap-2">
         {(
           [
             { id: "open", name: "开放认领" },
             { id: "mine", name: "我的参与" },
-            { id: "all", name: "全部悬赏" },
+            { id: "all", name: "全部 VC 悬赏" },
           ] as const
         ).map((tab) => (
           <Button
@@ -194,7 +216,7 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
           </Button>
         ))}
       </nav>
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" aria-label="悬赏工作项卡片">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" aria-label="VC 悬赏工作项卡片">
         {store.bounties
           .filter(
             (row) =>
@@ -204,42 +226,60 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
                 (view === "mine" &&
                   (row.has_quote || row.allocations.some((allocation) => allocation.user_id === planner.user_id))))
           )
-          .map((bounty) => (
-            <button
-              key={bounty.id}
-              type="button"
-              onClick={() => openDetail(bounty.id)}
-              style={bountyCardStyle(bounty.category_color)}
-              className={`lab-market-card rounded-lg border bg-surface-1 p-4 text-left ${detailId === bounty.id ? "ring-accent-primary ring-2" : ""}`}
-              aria-label={`查看悬赏 ${bounty.title}`}
-            >
-              <div className="flex items-center gap-2 text-12">
-                <LabBountyBadge color={bounty.category_color} />
-                <span className="lab-bounty-status ml-auto" data-status={bounty.status}>
-                  {labels[bounty.status] ?? bounty.status}
+          .map((bounty) => {
+            const mine = bounty.allocations.find((allocation) => allocation.user_id === planner.user_id);
+            const step = bountyStep(bounty, mine);
+            return (
+              <button
+                key={bounty.id}
+                type="button"
+                onClick={() => openDetail(bounty.id)}
+                style={bountyCardStyle(bounty.category_color)}
+                className={`lab-market-card rounded-lg border bg-surface-1 p-4 text-left ${detailId === bounty.id ? "ring-accent-primary ring-2" : ""}`}
+                aria-label={`查看 VC 悬赏 ${bounty.title}`}
+              >
+                <div className="flex items-center gap-2 text-12">
+                  <LabBountyBadge color={bounty.category_color} />
+                  <span className="lab-bounty-status ml-auto" data-status={bounty.status}>
+                    {labels[bounty.status] ?? bounty.status}
+                  </span>
+                </div>
+                <p className="mt-2 text-12 text-secondary">
+                  {bounty.project}
+                  {bounty.issue_key ? ` · ${bounty.issue_key}` : ""}
+                  {bounty.major ? " · 重大任务" : ""}
+                </p>
+                <h2 className="mt-1 line-clamp-2 text-14 font-semibold">{bounty.title}</h2>
+                <p className="mt-2 line-clamp-2 text-12 text-secondary">
+                  {bounty.public_summary || bounty.deliverable}
+                </p>
+                <p className="lab-bounty-quota mt-3 text-12">
+                  VC 配额 <strong className="font-mono font-semibold">{bounty.budget}</strong>
+                </p>
+                <p className="mt-1 text-12 text-accent-primary">
+                  {(bounty.reward_estimate?.amount ?? bounty.estimated_reward)
+                    ? `现金参考 ¥${bounty.reward_estimate?.amount ?? bounty.estimated_reward} · 公式 v${bounty.reward_estimate?.formula_version ?? bounty.reward_formula_version ?? "—"}`
+                    : bounty.reward_estimate?.error || "现金参考待配置"}
+                </p>
+                <div className="lab-bounty-progress" aria-label="悬赏参与进度">
+                  {["待批准", "待确认", "进行中", "待验收"].map((label, index) => (
+                    <span className="lab-bounty-step" data-active={index + 1 <= step} key={label}>
+                      <i aria-hidden="true" />
+                      {label}
+                    </span>
+                  ))}
+                </div>
+                <span className="lab-bounty-cta">
+                  {bountyCta(bounty, mine)}
+                  <ArrowRight size={13} aria-hidden="true" />
                 </span>
-              </div>
-              <p className="mt-2 text-12 text-secondary">
-                {bounty.project}
-                {bounty.issue_key ? ` · ${bounty.issue_key}` : ""}
-                {bounty.major ? " · 重大任务" : ""}
-              </p>
-              <h2 className="mt-1 line-clamp-2 text-14 font-semibold">{bounty.title}</h2>
-              <p className="mt-2 line-clamp-2 text-12 text-secondary">{bounty.public_summary || bounty.deliverable}</p>
-              <p className="lab-bounty-quota mt-3 text-12">
-                VC 配额 <strong className="font-mono font-semibold">{bounty.budget}</strong>
-              </p>
-              <p className="mt-1 text-12 text-accent-primary">
-                {(bounty.reward_estimate?.amount ?? bounty.estimated_reward)
-                  ? `预计 ¥${bounty.reward_estimate?.amount ?? bounty.estimated_reward} · 公式 v${bounty.reward_estimate?.formula_version ?? bounty.reward_formula_version ?? "—"}`
-                  : bounty.reward_estimate?.error || "预计奖励待负责人配置"}
-              </p>
-            </button>
-          ))}
+              </button>
+            );
+          })}
       </div>
       {detailId && (
         <div className="flex items-center justify-between">
-          <h2 className="text-16 font-semibold">悬赏任务详情</h2>
+          <h2 className="text-16 font-semibold">VC 悬赏详情</h2>
           <Button
             size="sm"
             variant="neutral-primary"
@@ -295,7 +335,7 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
                 </p>
                 {bounty.reward_estimate && (
                   <p className="mt-2 text-13">
-                    预算预计奖励{" "}
+                    预算现金参考{" "}
                     {bounty.reward_estimate.amount === null
                       ? bounty.reward_estimate.error || "待配置"
                       : `¥${bounty.reward_estimate.amount}`}{" "}
@@ -304,7 +344,7 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
                 )}
                 {bounty.received_estimate && (
                   <p className="mt-1 text-13">
-                    到账奖励测算{" "}
+                    到账现金参考{" "}
                     {bounty.received_estimate.amount === null
                       ? bounty.received_estimate.error || "待计算"
                       : `¥${bounty.received_estimate.amount}`}{" "}
@@ -331,13 +371,15 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
                         <strong>{allocation.name}</strong>
                         <span>
                           {allocation.awarded}/{allocation.planned} VC ·{" "}
-                          {allocation.closed
-                            ? "已完成"
-                            : allocation.confirmed
-                              ? "已确认"
-                              : allocation.approved
-                                ? "待本人确认"
-                                : "待负责人批准"}
+                          {allocation.paid_at
+                            ? "已发放"
+                            : allocation.closed
+                              ? "待发放"
+                              : allocation.confirmed
+                                ? "已确认"
+                                : allocation.approved
+                                  ? "待本人确认"
+                                  : "待负责人批准"}
                         </span>
                         {bounty.is_lead && !allocation.approved && bounty.status === "open" && (
                           <Button
@@ -374,7 +416,7 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
                       disabled={store.busy}
                       onClick={() => setDeleting(bounty)}
                     >
-                      删除悬赏
+                      删除 VC 悬赏
                     </Button>
                   )}
                   <Button
@@ -481,7 +523,7 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
       </div>
       {store.bounties.length === 0 && (
         <p className="rounded border border-dashed border-subtle p-10 text-center text-13 text-tertiary">
-          暂无悬赏任务。
+          暂无 VC 悬赏。
         </p>
       )}
       {reasonAction && (
@@ -512,7 +554,7 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
       )}
       {deleting && (
         <LabDialog
-          title="删除悬赏"
+          title="删除 VC 悬赏"
           submitLabel="删除"
           busy={store.busy}
           error={store.error}
@@ -612,7 +654,7 @@ export const LabMarket = observer(function LabMarket({ store }: { store: LabStor
         <LabDialog
           title="独立验收与累计贡献"
           busy={store.busy}
-          error={store.error}
+          error={store.error || (acceptanceInvalid ? "累计贡献不能低于已发放，也不能超过认领额度" : "")}
           submitDisabled={acceptanceInvalid}
           onClose={close}
           onSubmit={(data) =>

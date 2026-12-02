@@ -29,6 +29,19 @@ export const LabVCWallets = observer(function LabVCWallets({
   const member = quotas?.members.find((row) => row.id === memberId);
   const limit = kind === "grant" ? source?.available : (member?.reclaimable ?? member?.wallet.project_available);
   const amountError = labAmountError(amount, { limit, min: "0.01", unit: "VC" });
+  const blocker = !loading
+    ? !source
+      ? "当前项目没有贡献点预算"
+      : source.deleted
+        ? "贡献点预算已删除，请先恢复"
+        : !source.configured
+          ? "项目尚未配置贡献点预算，请先到资金与奖励配置"
+          : !source.can_allocate
+            ? "当前项目不能分配贡献点"
+            : !member
+              ? "请选择成员"
+              : amountError
+    : "";
 
   useEffect(() => {
     let current = true;
@@ -86,9 +99,9 @@ export const LabVCWallets = observer(function LabVCWallets({
 
   return (
     <LabDialog
-      title="我的 VC"
+      title="我的贡献点"
       busy={busy}
-      error={error}
+      error={error || blocker}
       onClose={onClose}
       submitLabel={kind === "grant" ? "分配额度" : "收回额度"}
       submitDisabled={loading || !!amountError || !member || !source?.configured || !!source.deleted}
@@ -148,7 +161,7 @@ export const LabVCWallets = observer(function LabVCWallets({
       </LabField>
       {loading && <p role="status">正在加载 VC 余额</p>}
       {source?.wallet && (
-        <dl className="grid grid-cols-2 gap-2 text-13" aria-label="我的 VC 余额">
+        <dl className="grid grid-cols-2 gap-2 text-13" aria-label="我的贡献点余额">
           <dt>项目分配可用 VC</dt>
           <dd>{source.wallet.project_available}</dd>
           <dt>悬赏收入可用 VC</dt>

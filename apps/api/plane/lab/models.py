@@ -21,6 +21,7 @@ class Invitation(Record):
         max_length=16, choices=[("bootstrap", "bootstrap"), ("member", "member"), ("rebind", "rebind")]
     )
     workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE, null=True)
+    project = models.ForeignKey("db.Project", on_delete=models.SET_NULL, null=True, blank=True, related_name="lab_invitations")
     workspace_slug = models.SlugField(max_length=48, blank=True)
     role = models.PositiveSmallIntegerField(default=15)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, null=True)
@@ -235,6 +236,10 @@ class Allocation(Record):
     approved = models.BooleanField(default=False)
     confirmed = models.BooleanField(default=False)
     closed = models.BooleanField(default=False)
+    payment_operation = models.ForeignKey(
+        "lab.FinancialOperation", on_delete=models.SET_NULL, null=True, related_name="lab_team_bounty_allocations"
+    )
+    paid_at = models.DateTimeField(null=True)
 
     class Meta:
         constraints = [
@@ -296,6 +301,7 @@ from .finance_models import (  # noqa: E402,F401
     FinancialOperation,
     FinancePolicy,
     ProjectFinancePermission,
+    ProjectCostBudget,
     OfflinePayment,
     PaymentCommitment,
     PublicDutyAward,
@@ -306,3 +312,215 @@ from .finance_models import (  # noqa: E402,F401
     RewardSettlement,
     StageBudget,
 )
+from .management_models import ProjectManagementRecord  # noqa: E402,F401
+
+class CashBounty(Record):
+    """Cash task with fixed or tiered rewards, paid from the project account after acceptance."""
+
+    STATUSES = ("proposed", "open", "claimed", "submitted", "accepted", "paid", "cancelled")
+    workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE, related_name="lab_cash_bounties")
+    project = models.ForeignKey("db.Project", on_delete=models.CASCADE, related_name="lab_cash_bounties")
+    title = models.CharField(max_length=255)
+    deliverable = models.TextField()
+    criteria = models.TextField(blank=True)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    reward_tiers = models.JSONField(default=list, blank=True)
+    selected_reward_tier = models.CharField(max_length=100, blank=True, default="")
+    status = models.CharField(max_length=20, default="open")
+    publisher = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="lab_cash_bounties_published"
+    )
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="lab_cash_bounties_reviewing"
+    )
+    claimed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="lab_cash_bounties_claimed"
+    )
+    claimed_at = models.DateTimeField(null=True)
+    submitted_at = models.DateTimeField(null=True)
+    accepted_at = models.DateTimeField(null=True)
+    paid_at = models.DateTimeField(null=True)
+    due_at = models.DateTimeField(null=True)
+    evidence = models.TextField(blank=True)
+    acceptance_note = models.TextField(blank=True)
+    reviewed_at = models.DateTimeField(null=True)
+    review_note = models.TextField(blank=True)
+    payment_operation = models.ForeignKey(
+        "lab.FinancialOperation", on_delete=models.SET_NULL, null=True, related_name="lab_cash_bounties"
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=models.Q(amount__gt=0), name="lab_cash_bounty_positive"),
+            models.CheckConstraint(
+                condition=models.Q(status__in=("proposed", "open", "claimed", "submitted", "accepted", "paid", "cancelled")),
+                name="lab_cash_bounty_status",
+            ),
+        ]
+        indexes = [models.Index(fields=["workspace", "project", "status"], name="lab_cash_bounty_scope")]
+
+class AgentThread(Record):
+    workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE, related_name="lab_agent_threads")
+    project = models.ForeignKey("db.Project", on_delete=models.SET_NULL, null=True, related_name="lab_agent_threads")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="lab_agent_threads")
+    title = models.CharField(max_length=160)
+    last_message_at = models.DateTimeField(null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["workspace", "user", "last_message_at"], name="lab_agent_thread_scope")]
+        ordering = ("-last_message_at", "-created_at")
+
+
+class AgentMessage(Record):
+    thread = models.ForeignKey(AgentThread, on_delete=models.CASCADE, related_name="messages")
+    role = models.CharField(max_length=12)
+    content = models.TextField()
+    intent = models.CharField(max_length=24, blank=True)
+    draft = models.JSONField(default=dict, blank=True)
+    tools = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["thread", "created_at"], name="lab_agent_message_thread")]
+        ordering = ("created_at", "id")
+
+
+class AgentReminder(Record):
+    KINDS = ("daily_brief", "weekly_brief", "payroll")
+
+    workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE, related_name="lab_agent_reminders")
+    project = models.ForeignKey("db.Project", on_delete=models.CASCADE, related_name="lab_agent_reminders")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="lab_agent_reminders")
+    kind = models.CharField(max_length=20)
+    enabled = models.BooleanField(default=True)
+    hour = models.PositiveSmallIntegerField(default=9)
+    weekday = models.PositiveSmallIntegerField(null=True)
+    day_of_month = models.PositiveSmallIntegerField(null=True)
+    last_run_at = models.DateTimeField(null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["workspace", "project", "user", "kind"], name="lab_agent_reminder_unique"
+            )
+        ]
+        indexes = [models.Index(fields=["enabled", "kind"], name="lab_agent_reminder_scope")]
+
+
+class AgentProposal(Record):
+    CATEGORIES = ("process", "plan", "quality", "allocation", "policy")
+
+    workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE, related_name="lab_agent_proposals")
+    project = models.ForeignKey("db.Project", on_delete=models.CASCADE, related_name="lab_agent_proposals")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="lab_agent_proposals")
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    category = models.CharField(max_length=20, default="process")
+    status = models.CharField(max_length=20, default="review")
+    lead_approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="lab_agent_proposals_lead"
+    )
+    lead_approved_at = models.DateTimeField(null=True)
+    member_approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="lab_agent_proposals_member"
+    )
+    member_approved_at = models.DateTimeField(null=True)
+    technical_approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="lab_agent_proposals_technical"
+    )
+    technical_approved_at = models.DateTimeField(null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["project", "status"], name="lab_agent_proposal_scope")]
+        ordering = ("-created_at",)
+
+
+class AgentLeadRequest(Record):
+    STATUSES = ("pending", "approved", "rejected")
+
+    workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE, related_name="lab_agent_lead_requests")
+    project = models.ForeignKey("db.Project", on_delete=models.CASCADE, related_name="lab_agent_lead_requests")
+    requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="lab_agent_lead_requests"
+    )
+    target_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="lab_agent_lead_targets"
+    )
+    reason = models.TextField(blank=True)
+    status = models.CharField(max_length=20, default="pending")
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="lab_agent_lead_reviews"
+    )
+    reviewed_at = models.DateTimeField(null=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["project", "status"], name="lab_agent_lead_scope")]
+        ordering = ("-created_at",)
+
+
+class AgentAction(Record):
+    KINDS = ("approve_cost", "reject_cost", "annotate_cost")
+
+    workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE, related_name="lab_agent_actions")
+    project = models.ForeignKey("db.Project", on_delete=models.CASCADE, related_name="lab_agent_actions")
+    thread = models.ForeignKey(
+        "lab.AgentThread", on_delete=models.SET_NULL, null=True, related_name="lab_agent_actions"
+    )
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="lab_agent_actions")
+    kind = models.CharField(max_length=30)
+    target_type = models.CharField(max_length=20)
+    target_id = models.CharField(max_length=64)
+    payload = models.JSONField(default=dict, blank=True)
+    status = models.CharField(max_length=20, default="prepared")
+    token = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    expires_at = models.DateTimeField()
+    executed_at = models.DateTimeField(null=True)
+    result = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["project", "status"], name="lab_agent_action_scope")]
+        ordering = ("-created_at",)
+
+
+class AgentAnnotation(Record):
+    workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE, related_name="lab_agent_annotations")
+    project = models.ForeignKey("db.Project", on_delete=models.CASCADE, related_name="lab_agent_annotations")
+    target_type = models.CharField(max_length=20, default="cost")
+    target_id = models.CharField(max_length=64)
+    content = models.TextField()
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="lab_agent_annotations")
+
+    class Meta:
+        indexes = [models.Index(fields=["project", "target_id"], name="lab_agent_annotation_scope")]
+        ordering = ("-created_at",)
+
+
+class PayrollSchedule(Record):
+    workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE)
+    project = models.OneToOneField("db.Project", on_delete=models.CASCADE, related_name="lab_payroll_schedule")
+    enabled = models.BooleanField(default=False)
+    authorized_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    start_month = models.CharField(max_length=7)
+    last_run_at = models.DateTimeField(null=True)
+    last_month = models.CharField(max_length=7, blank=True)
+    last_status = models.CharField(max_length=16, blank=True)
+    last_error = models.TextField(blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["enabled"], name="lab_payroll_schedule_enabled")]
+
+
+class PayrollRun(Record):
+    workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE)
+    project = models.ForeignKey("db.Project", on_delete=models.SET_NULL, null=True)
+    project_id_snapshot = models.UUIDField()
+    month = models.CharField(max_length=7)
+    source = models.CharField(max_length=12)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    status = models.CharField(max_length=16)
+    created_count = models.PositiveIntegerField(default=0)
+    created_amount = models.DecimalField(max_digits=18, decimal_places=2, default=0)
+    record_ids = models.JSONField(default=list)
+    error = models.TextField(blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["project", "created_at"], name="lab_payroll_run_project")]

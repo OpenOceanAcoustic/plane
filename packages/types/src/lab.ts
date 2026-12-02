@@ -211,6 +211,7 @@ export type LabAllocation = {
   approved: boolean;
   confirmed: boolean;
   closed: boolean;
+  paid_at?: string | null;
 };
 export type LabAcceptance = {
   id: string;
@@ -320,4 +321,38 @@ export type LabBountyQuotes = {
   quote_limit: string | null;
   reviewers: LabMember[];
   file_size_limit: number;
+};
+
+export type LabCashBountyStatus = "proposed" | "open" | "claimed" | "submitted" | "accepted" | "paid" | "cancelled";
+
+export type LabCashBounty = {
+  id: string;
+  project_id: string;
+  project: string;
+  title: string;
+  deliverable: string;
+  criteria: string;
+  amount: string;
+  reward_tiers: { name: string; amount: string }[];
+  selected_reward_tier: string;
+  status: LabCashBountyStatus;
+  publisher: { id: string; name: string } | null;
+  reviewer: { id: string; name: string } | null;
+  claimed_by: { id: string; name: string } | null;
+  claimed_at: string | null;
+  submitted_at: string | null;
+  accepted_at: string | null;
+  paid_at: string | null;
+  due_at: string | null;
+  evidence: string;
+  acceptance_note: string;
+  review_note: string;
+  reviewed_at: string | null;
+  can_approve: boolean;
+  can_reject: boolean;
+  can_claim: boolean;
+  can_submit: boolean;
+  can_accept: boolean;
+  can_pay: boolean;
+  can_cancel: boolean;
 };
