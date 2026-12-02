@@ -23,6 +23,16 @@ def _money(value):
     return str(value if isinstance(value, Decimal) else Decimal(str(value or "0")))
 
 
+def _cash_amount_display(row):
+    if row.reward_tiers and not row.selected_reward_tier:
+        amounts = [Decimal(tier["amount"]) for tier in row.reward_tiers]
+        minimum, maximum = min(amounts), max(amounts)
+        if minimum != maximum:
+            return f"{_money(minimum)}–{_money(maximum)}"
+        return _money(maximum)
+    return _money(row.amount)
+
+
 class MeNextActionsView(LabView):
     def get(self, request, slug):
         try:
@@ -69,6 +79,7 @@ class MeNextActionsView(LabView):
                         "kind": "cash",
                         "title": row.title,
                         "amount": _money(row.amount),
+                        "amount_display": _cash_amount_display(row),
                         "unit": "¥",
                         "project_id": str(row.project_id),
                         "project": row.project.name,

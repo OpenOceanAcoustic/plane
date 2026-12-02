@@ -229,6 +229,7 @@ type NextAction = {
   kind: string;
   title: string;
   amount: string;
+  amount_display?: string;
   unit: string;
   project: string;
   status: string;
@@ -430,7 +431,7 @@ export function HomeWorkbenchView(props: HomeWorkbenchViewProps) {
                     <strong>{row.title}</strong>
                     <small>
                       {row.project}
-                      {row.amount ? ` · ${row.unit}${row.amount}` : ""}
+                      {row.amount ? ` · ${row.unit}${row.amount_display ?? row.amount}` : ""}
                     </small>
                   </span>
                   <span className="lab-next-action-tag">{row.action}</span>

@@ -333,6 +333,8 @@ export type LabCashBounty = {
   deliverable: string;
   criteria: string;
   amount: string;
+  reward_tiers: { name: string; amount: string }[];
+  selected_reward_tier: string;
   status: LabCashBountyStatus;
   publisher: { id: string; name: string } | null;
   reviewer: { id: string; name: string } | null;

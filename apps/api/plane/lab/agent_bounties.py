@@ -42,6 +42,8 @@ def cash_bounty_facts(user, workspace, project=None, *, query="", status=""):
                 "project": row.project.name,
                 "title": row.title,
                 "amount": str(row.amount),
+                "reward_tiers": row.reward_tiers,
+                "selected_reward_tier": row.selected_reward_tier,
                 "unit": "¥",
                 "status": row.status,
                 "can_claim": data["can_claim"],

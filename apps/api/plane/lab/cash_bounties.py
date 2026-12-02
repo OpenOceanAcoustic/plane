@@ -23,7 +23,9 @@ from .permissions import project_ids
 from .planning_views import LabView
 
 
-BOUNTY_REQUIREMENTS = (
+BOUNTY_REQUIREMENTS = (("deliverable", "任务说明与验收要求"),)
+
+BOUNTY_FIELDS = (
     ("target", "任务入口与范围"),
     ("steps", "操作步骤"),
     ("deliverable", "交付要求"),
@@ -32,11 +34,14 @@ BOUNTY_REQUIREMENTS = (
 
 
 def bounty_description(data):
-    values = {key: str(data.get(key, "") or "").strip() for key, _ in BOUNTY_REQUIREMENTS}
-    missing = [label for key, label in BOUNTY_REQUIREMENTS if not values[key]]
-    if missing:
-        raise ValidationError("请填写" + "、".join(missing))
-    return "\n\n".join(f"{label}：\n{values[key]}" for key, label in BOUNTY_REQUIREMENTS if key != "criteria")
+    values = {key: str(data.get(key, "") or "").strip() for key, _ in BOUNTY_FIELDS}
+    if not values["deliverable"]:
+        raise ValidationError("请填写任务说明与验收要求")
+    if not values["target"] and not values["steps"]:
+        return values["deliverable"]
+    return "\n\n".join(
+        f"{label}：\n{values[key]}" for key, label in BOUNTY_FIELDS if key != "criteria" and values[key]
+    )
 
 
 def bounty_submission(data):
@@ -76,6 +81,40 @@ def cash_amount(value):
         raise ValidationError("现金赏金须大于 0，最多两位小数")
 
 
+def bounty_reward(data):
+    tiers = data.get("reward_tiers", [])
+    if not isinstance(tiers, list):
+        raise ValidationError("奖励档位须为列表")
+    if not tiers:
+        return cash_amount(data.get("amount")), []
+    if not 2 <= len(tiers) <= 20:
+        raise ValidationError("请设置 2 至 20 个奖励档位")
+    normalized = []
+    names = set()
+    for tier in tiers:
+        if not isinstance(tier, dict):
+            raise ValidationError("请填写档位名称和金额")
+        name = str(tier.get("name", "") or "").strip()
+        if not name or len(name) > 100:
+            raise ValidationError("档位名称须为 1 至 100 个字符")
+        if name in names:
+            raise ValidationError("档位名称不能重复")
+        names.add(name)
+        normalized.append({"name": name, "amount": str(cash_amount(tier.get("amount")))})
+    return max(Decimal(tier["amount"]) for tier in normalized), normalized
+
+
+def select_reward_tier(row, data):
+    if not row.reward_tiers:
+        return
+    name = str(data.get("reward_tier", "") or "").strip()
+    tier = next((tier for tier in row.reward_tiers if tier["name"] == name), None)
+    if tier is None:
+        raise ValidationError("请选择已发布的奖励档位")
+    row.selected_reward_tier = name
+    row.amount = cash_amount(tier["amount"])
+
+
 def project_for(user, workspace, project_id):
     project = get_object_or_404(Project, id=project_id, workspace=workspace)
     if not ProjectMember.objects.filter(
@@ -102,6 +141,8 @@ def row_data(row, user):
         "deliverable": row.deliverable,
         "criteria": row.criteria,
         "amount": str(row.amount),
+        "reward_tiers": row.reward_tiers,
+        "selected_reward_tier": row.selected_reward_tier,
         "status": row.status,
         "publisher": {"id": str(row.publisher_id), "name": row.publisher.display_name} if row.publisher else None,
         "reviewer": {"id": str(row.reviewer_id), "name": row.reviewer.display_name} if row.reviewer else None,
@@ -155,14 +196,12 @@ class CashBountyView(LabView):
             raise PermissionDenied("只有项目成员可以提议现金悬赏")
         if not project.project_lead_id:
             raise ValidationError("项目未设置负责人，暂不能提交现金悬赏")
-        title = str(request.data.get("title", "")).strip()
+        title = str(request.data.get("title", "") or "").strip()
         deliverable = bounty_description(request.data)
-        criteria = str(request.data.get("criteria", "")).strip()
+        criteria = str(request.data.get("criteria", "") or "").strip()
         if not title:
             raise ValidationError("请填写任务名称")
-        if not deliverable:
-            raise ValidationError("请填写交付要求")
-        amount = cash_amount(request.data.get("amount"))
+        amount, reward_tiers = bounty_reward(request.data)
         due_at = parse_datetime(str(request.data.get("due_at", ""))) if request.data.get("due_at") else None
         if due_at and timezone.is_naive(due_at):
             due_at = timezone.make_aware(due_at, ZoneInfo("Asia/Shanghai"))
@@ -175,6 +214,7 @@ class CashBountyView(LabView):
             deliverable=deliverable,
             criteria=criteria,
             amount=amount,
+            reward_tiers=reward_tiers,
             status="open" if lead else "proposed",
             publisher=request.user,
             reviewer=reviewer,
@@ -241,10 +281,11 @@ class CashBountyActionView(LabView):
                     raise ValidationError("该悬赏尚未提交成果")
                 if row.reviewer_id != request.user.id and row.project.project_lead_id != request.user.id:
                     raise PermissionDenied("只有验收人或项目负责人可以验收")
+                select_reward_tier(row, request.data)
                 row.acceptance_note = str(request.data.get("note", "")).strip()
                 row.accepted_at = now
                 row.status = "accepted"
-                row.save(update_fields=["acceptance_note", "accepted_at", "status"])
+                row.save(update_fields=["acceptance_note", "accepted_at", "status", "selected_reward_tier", "amount"])
             elif action == "pay":
                 if row.status == "paid":
                     return Response(row_data(row, request.user))

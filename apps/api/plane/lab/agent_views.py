@@ -35,7 +35,14 @@ from .labor_hours import work_hours
 from .models import AgentAction, AgentAnnotation, AgentLeadRequest, AgentMessage, AgentProposal, AgentReminder, AgentThread, Allocation, Bounty, CashBounty, Stage
 from .project_management import finance_overview, finance_mutation, latest_records, money_text, recognized_cost, record_data
 from .finance_services import account, perform
-from .cash_bounties import cash_amount, can_pay, bounty_description, bounty_submission, BOUNTY_REQUIREMENTS
+from .cash_bounties import (
+    BOUNTY_REQUIREMENTS,
+    bounty_description,
+    bounty_reward,
+    bounty_submission,
+    can_pay,
+    select_reward_tier,
+)
 from .agent_bounties import cash_bounty_facts
 from .vc import stage_budget, stage_reserved
 from . import quotes, bounties
@@ -765,7 +772,7 @@ def _chat_prompt(user, project, members, context, history, today):
         "project_plan: {summary, stages:[{title, description, start_date, target_date, tasks:[{title, description, assignee_id, due_date, priority, acceptance}]}], risks:[], assumptions:[]}（intent=project_plan 时）\n"
         "project_lead: {target_user_id, reason}（intent=project_lead 时，只生成负责人变更草稿）\n"
         "project_create: {name, start_date, target_date, all_members, member_ids, budget, description}（intent=project_create 时，只生成新建项目草稿）\n"
-        "approval: {record_id, decision, note}（intent=approval 时；decision=approved/rejected）\nannotation: {record_id, note}（intent=annotate 时）\nbounty: {action, target_id, title, target, steps, deliverable, criteria, amount, evidence, note}（intent=cash_bounty 时；action=create/claim/submit/accept/pay）\nbounty_quote: {bounty_id, vc, deliverable, basis}（intent=bounty_quote 时；团队悬赏报价）\nbounty_quote_review: {bounty_id, quote_id, decision, note}（intent=bounty_quote_review 时；负责人批准/驳回团队报价）\nbounty_team: {bounty_id, action, evidence, note}（intent=bounty_team 时；action=confirm/start/submit/accept）\nproposal: {title, description, category}（intent=proposal 时；两参一改建议）\nassign_issues: {issue_ids:[...], member_id}（intent=assign_issues 时；批量指派）\nissue_transition: {issue_ids:[...], action}（intent=issue_transition 时；action=start/complete/cancel/reopen）\nbatch_approval: {record_ids:[...], decision, note}（intent=batch_approval 时；批量审批工时）\n"
+        "approval: {record_id, decision, note}（intent=approval 时；decision=approved/rejected）\nannotation: {record_id, note}（intent=annotate 时）\nbounty: {action, target_id, title, target, steps, deliverable, criteria, amount, reward_tiers:[{name,amount}], reward_tier, evidence, note}（intent=cash_bounty 时；action=create/claim/submit/accept/pay）\nbounty_quote: {bounty_id, vc, deliverable, basis}（intent=bounty_quote 时；团队悬赏报价）\nbounty_quote_review: {bounty_id, quote_id, decision, note}（intent=bounty_quote_review 时；负责人批准/驳回团队报价）\nbounty_team: {bounty_id, action, evidence, note}（intent=bounty_team 时；action=confirm/start/submit/accept）\nproposal: {title, description, category}（intent=proposal 时；两参一改建议）\nassign_issues: {issue_ids:[...], member_id}（intent=assign_issues 时；批量指派）\nissue_transition: {issue_ids:[...], action}（intent=issue_transition 时；action=start/complete/cancel/reopen）\nbatch_approval: {record_ids:[...], decision, note}（intent=batch_approval 时；批量审批工时）\n"
         "tool: brief|retro|quality|team|knowledge|finance（intent=tool 时）\n"
         "tool_args: {period, query}（intent=tool 时；brief 用 daily/weekly，retro 用 week/month，knowledge 用 query）\n"
         "work_item: {title, description}（intent=work_item 时，只写个人规划）\n"
@@ -787,7 +794,7 @@ def _chat_prompt(user, project, members, context, history, today):
         "3c. 用户要“批准/审核通过/驳回”某条工时或费用时用 intent=approval；record_id 优先使用 project_facts.finance_records 里的 id；只生成审批草稿，用户必须在聊天里点确认；绝不自动审批。\n3d. 用户要“批注/备注/说明”某条工时或费用时用 intent=annotate；record_id 优先使用 finance_records；只生成批注草稿，用户确认后才写入。\n"
         "4. 入账、工资、质量、成员参与可以生成草稿，但绝不执行付款、审批、加人或改权限；草稿必须由用户进入原表单确认。\n"
         "4a. 直接付款、审批通过、删除、冲正：没有对应草稿工具时才用 intent=unsupported。现金悬赏发钱用 cash_bounty action=pay，必须先生成草稿并由用户确认。团队悬赏 VC 不等于现金；现金奖励须走资金与奖励的核准、安排和登记支付流程，不生成 bounty_team action=pay。\n"
-        "4b. 发布现金悬赏必须明确 target（页面地址或任务对象及范围）、steps（可执行步骤）、deliverable（提交内容）、criteria（验收标准）和固定金额，缺一项就追问；不能把“UI测试”“一个可用页面”当作完整任务。领取后不改单价；范围或价格不明确时先协商，团队VC报价与现金赏金分开。现金悬赏 pay 仅登记线下付款，不会自动转账；evidence 必须是线下付款凭证或用户明确授权的测试记账说明，不能用成果反馈冒充付款凭证。\n"
+        "4b. 发布现金悬赏只需名称、deliverable（任务说明与验收要求，可简短自由填写）和奖励金额；target、steps、criteria 均可选，不强迫拆开填写。支持测试、论文及其他任务。奖励可以是固定 amount，也可以是 reward_tiers（名称与金额列表，例如不同论文分区）；分档悬赏验收时必须由用户指定 reward_tier，不能自行选择档位，付款使用验收确定的金额；未验收分档悬赏的 amount 只是最高金额，展示时须说明各档奖励。领取后不能改动已发布的档位和金额；范围或价格不明确时先协商，团队VC报价与现金赏金分开。现金悬赏 pay 仅登记线下付款，不会自动转账；evidence 必须是线下付款凭证或用户明确授权的测试记账说明，不能用成果反馈冒充付款凭证。\n"
         "5. 缺少必要信息时用 needs_input 追问。\n"
         "6. 结合最近对话理解“改成、再加、给他也记一笔”等指代；但每个字段仍要重新校验，不能沿用已失效的数据。\n"
         "6a. 如果 pending_clarification 非空，结合其 draft 和 previous_user 理解补充回答，保留未被修改的日期、工时、成员、费率和金额；reply_kind=new_request 时先判断是否改问了别的事项，不能强行填入上一张草稿。取消请求不应生成新草稿。\n"
@@ -1245,11 +1252,24 @@ class AgentChatView(LabView):
             draft = {"kind": "action", "action_id": str(action.id), "action": "bounty_quote", "record": {"id": str(target.id), "date": "", "work": target.title, "hours": "", "amount": pending.get("vc", ""), "user_name": "", "state": target.status, "note": pending.get("basis", "")}}
             reply = "已补齐团队悬赏报价草稿，请确认后提交。"
             return server_response({"intent": "bounty_quote", "tool": "", "tool_args": {}, "reply": reply, "question": "", "draft": draft, "provider": "server", "model": "", "thread_id": str(thread.id)})
-        if reply_kind == "answer" and last_assistant and isinstance(last_assistant.draft, dict) and last_assistant.draft.get("kind") == "pending_bounty" and project is not None:
+        if (
+            reply_kind == "answer"
+            and last_assistant
+            and isinstance(last_assistant.draft, dict)
+            and last_assistant.draft.get("kind") == "pending_bounty"
+            and project is not None
+            and (
+                last_assistant.draft.get("amount")
+                or last_assistant.draft.get("reward_tiers")
+                or re.fullmatch(r"(?:¥|￥)?\s*[0-9]+(?:\.[0-9]+)?\s*(?:元|块)?", message.strip())
+            )
+            and not re.search(r"分区|档位|[一二三四五六七八九十123456789]区|Q[1-4]", message, re.IGNORECASE)
+            and len(re.findall(r"[0-9]+(?:\.[0-9]+)?\s*(?:元|块|¥|￥)", message)) <= 1
+        ):
             pending = dict(last_assistant.draft)
             text = message.strip()
-            amount_match = re.search(r"([0-9]+(?:\.[0-9]+)?)\s*(?:元|块|¥|￥)", text)
-            if not pending.get("amount") and amount_match:
+            amount_match = re.fullmatch(r"(?:¥|￥)?\s*([0-9]+(?:\.[0-9]+)?)\s*(?:元|块)?", text)
+            if not pending.get("amount") and not pending.get("reward_tiers") and amount_match:
                 pending["amount"] = amount_match.group(1)
             elif not pending.get("title"):
                 pending["title"] = text
@@ -1258,11 +1278,15 @@ class AgentChatView(LabView):
                     if not pending.get(field):
                         pending[field] = text
                         break
-            missing = [label for key, label in (("title", "名称"), *BOUNTY_REQUIREMENTS, ("amount", "金额")) if not pending.get(key)]
+            missing = [label for key, label in (("title", "名称"), *BOUNTY_REQUIREMENTS) if not pending.get(key)]
+            if not pending.get("amount") and not pending.get("reward_tiers"):
+                missing.append("金额或奖励档位")
             if missing:
                 return server_response({"intent": "needs_input", "tool": "", "tool_args": {}, "reply": f"请补充现金悬赏的{'、'.join(missing)}。", "question": f"请补充现金悬赏的{'、'.join(missing)}。", "draft": pending, "provider": "server", "model": "", "thread_id": str(thread.id)})
             try:
-                cash_amount(pending.get("amount"))
+                amount, tiers = bounty_reward(pending)
+                pending["amount"] = str(amount)
+                pending["reward_tiers"] = tiers
             except Exception:
                 reply = "金额格式不正确，请写成 50 或 50.00。"
                 return server_response({"intent": "needs_input", "tool": "", "tool_args": {}, "reply": reply, "question": reply, "draft": pending, "provider": "server", "model": "", "thread_id": str(thread.id)})
@@ -1281,7 +1305,7 @@ class AgentChatView(LabView):
                 "kind": "action",
                 "action_id": str(action.id),
                 "action": "bounty_create",
-                "record": {"id": "", "date": "", "work": pending.get("title", ""), "hours": "", "amount": pending.get("amount", ""), "user_name": request.user.display_name, "state": "draft", "note": pending.get("deliverable", "")},
+                "record": {"id": "", "date": "", "work": pending.get("title", ""), "hours": "", "amount": bounty_draft_amount(pending), "user_name": request.user.display_name, "state": "draft", "note": bounty_draft_note(pending)},
             }
             reply = "已补齐现金悬赏草稿，请确认后发布。"
             return server_response({"intent": "cash_bounty", "tool": "", "tool_args": {}, "reply": reply, "question": "", "draft": draft, "provider": "server", "model": "", "thread_id": str(thread.id)})
@@ -1764,6 +1788,14 @@ class AgentChatView(LabView):
                 item = payload.get("bounty")
                 if not isinstance(item, dict):
                     raise ValidationError("AI 没有生成悬赏字段，请换一种说法")
+                if (
+                    reply_kind == "answer"
+                    and last_assistant
+                    and isinstance(last_assistant.draft, dict)
+                    and last_assistant.draft.get("kind") == "pending_bounty"
+                    and item.get("action") == "create"
+                ):
+                    item = {**last_assistant.draft, **{key: value for key, value in item.items() if value not in (None, "")}}
                 bounty_action = str(item.get("action", "")).strip()
                 if bounty_action not in ("create", "claim", "submit", "accept", "pay"):
                     raise ValidationError("悬赏动作无效")
@@ -1782,17 +1814,17 @@ class AgentChatView(LabView):
                         reply = "没有找到要操作的现金悬赏，请指定具体悬赏。"
                         question = "要操作哪一条现金悬赏？"
                 if intent == "cash_bounty" and bounty_action == "create":
-                    title = str(item.get("title", "")).strip()
-                    deliverable = str(item.get("deliverable", "")).strip()
-                    amount = str(item.get("amount", "")).strip()
+                    title = str(item.get("title", "") or "").strip()
+                    deliverable = str(item.get("deliverable", "") or "").strip()
+                    amount = str(item.get("amount", "") or "").strip()
                     missing = []
                     if not title:
                         missing.append("名称")
                     for field, label in BOUNTY_REQUIREMENTS:
                         if not str(item.get(field, "") or "").strip():
                             missing.append(label)
-                    if not amount:
-                        missing.append("金额")
+                    if not amount and not item.get("reward_tiers"):
+                        missing.append("金额或奖励档位")
                     if missing:
                         draft = {
                             "kind": "pending_bounty",
@@ -1802,11 +1834,17 @@ class AgentChatView(LabView):
                             "steps": str(item.get("steps", "") or "").strip(),
                             "deliverable": deliverable,
                             "amount": amount,
-                            "criteria": str(item.get("criteria", "")).strip(),
+                            "criteria": str(item.get("criteria", "") or "").strip(),
+                            "reward_tiers": item.get("reward_tiers", []),
                         }
                         intent = "needs_input"
                         reply = f"请补充现金悬赏的{'、'.join(missing)}。"
                         question = f"请补充现金悬赏的{'、'.join(missing)}。"
+                if intent == "cash_bounty" and bounty_action == "accept" and target is not None:
+                    if target.reward_tiers and not item.get("reward_tier"):
+                        intent = "needs_input"
+                        question = "请选择验收奖励档位：" + "、".join(tier["name"] for tier in target.reward_tiers)
+                        reply = question
                 if intent != "cash_bounty":
                     pass
                 else:
@@ -1820,6 +1858,12 @@ class AgentChatView(LabView):
                         raise PermissionDenied("只有验收人或项目负责人可以验收")
                     if bounty_action == "pay" and target is not None and not can_pay(request.user, target):
                         raise PermissionDenied("无此项目付款权限")
+                    if bounty_action == "create":
+                        amount, tiers = bounty_reward(item)
+                        item["amount"] = str(amount)
+                        item["reward_tiers"] = tiers
+                    if bounty_action == "accept" and target is not None:
+                        select_reward_tier(target, item)
                     evidence = str(item.get("evidence", "")).strip()
                     if bounty_action == "submit" and not evidence:
                         parts = re.split(r"[：:]", message, maxsplit=1)
@@ -1833,26 +1877,33 @@ class AgentChatView(LabView):
                         target_type="cash_bounty",
                         target_id=str(target.id) if target else "",
                         payload={
-                            "title": str(item.get("title", "")).strip(),
+                            "title": str(item.get("title", "") or "").strip(),
                             "target": str(item.get("target", "") or "").strip(),
                             "steps": str(item.get("steps", "") or "").strip(),
-                            "deliverable": str(item.get("deliverable", "")).strip(),
-                            "criteria": str(item.get("criteria", "")).strip(),
-                            "amount": str(item.get("amount", "")).strip(),
+                            "deliverable": str(item.get("deliverable", "") or "").strip(),
+                            "criteria": str(item.get("criteria", "") or "").strip(),
+                            "reward_tiers": item.get("reward_tiers", []),
+                            "reward_tier": str(item.get("reward_tier", "") or "").strip(),
+                            "amount": str(item.get("amount", "") or "").strip(),
                             "evidence": evidence,
                             "note": str(item.get("note", "")).strip(),
                         },
                         expires_at=timezone.now() + timedelta(minutes=10),
                     )
+                    reward_details = {
+                        **item,
+                        **({"amount": str(target.amount), "reward_tiers": target.reward_tiers,
+                            "reward_tier": target.selected_reward_tier} if target else {}),
+                    }
                     record = {
                         "id": str(target.id) if target else "",
                         "date": "",
-                        "work": str(item.get("title", "")).strip() or (target.title if target else "新现金悬赏"),
+                        "work": str(item.get("title", "") or "").strip() or (target.title if target else "新现金悬赏"),
                         "hours": "",
-                        "amount": str(item.get("amount", "")).strip() or (str(target.amount) if target else ""),
+                        "amount": bounty_draft_amount(reward_details),
                         "user_name": getattr(target.claimed_by, "display_name", "") if target and target.claimed_by else "",
                         "state": target.status if target else "draft",
-                        "note": str(item.get("note", "")).strip(),
+                        "note": bounty_draft_note(reward_details),
                     }
                     draft = {
                         "kind": "action",
@@ -3902,6 +3953,25 @@ class AgentLeadReviewView(LabView):
 
 
 
+def bounty_draft_amount(data):
+    tiers = data.get("reward_tiers")
+    if tiers and not data.get("reward_tier"):
+        amounts = [Decimal(tier["amount"]) for tier in tiers]
+        return f"{min(amounts):.2f}–{max(amounts):.2f}"
+    return str(data.get("amount", "") or "")
+
+
+def bounty_draft_note(data):
+    parts = [bounty_description(data) if data.get("deliverable") else str(data.get("note", "") or "").strip()]
+    if data.get("criteria"):
+        parts.append("验收标准：" + str(data["criteria"]).strip())
+    if data.get("reward_tiers"):
+        parts.append("奖励档位：" + "、".join(f"{tier['name']} ¥{tier['amount']}" for tier in data["reward_tiers"]))
+    if data.get("reward_tier"):
+        parts.append("验收档位：" + str(data["reward_tier"]))
+    return "\n".join(part for part in parts if part)
+
+
 def execute_bounty_action(action, user, workspace):
     if action.status == "executed":
         return {"status": "executed", "result": action.result}
@@ -3919,14 +3989,12 @@ def execute_bounty_action(action, user, workspace):
             project=project, workspace_id=workspace.id, member=user, is_active=True, role__gte=15, member__is_active=True
         ).exists():
             raise PermissionDenied("只有项目成员可以发布现金悬赏")
-        title = str(payload.get("title", "")).strip()
+        title = str(payload.get("title", "") or "").strip()
         deliverable = bounty_description(payload)
-        criteria = str(payload.get("criteria", "")).strip()
+        criteria = str(payload.get("criteria", "") or "").strip()
         if not title:
             raise ValidationError("请填写悬赏名称")
-        if not deliverable:
-            raise ValidationError("请填写交付要求")
-        amount = cash_amount(payload.get("amount"))
+        amount, reward_tiers = bounty_reward(payload)
         lead = project.project_lead_id == user.id
         row = CashBounty.objects.create(
             workspace=workspace,
@@ -3935,6 +4003,7 @@ def execute_bounty_action(action, user, workspace):
             deliverable=deliverable,
             criteria=criteria,
             amount=amount,
+            reward_tiers=reward_tiers,
             status="open" if lead else "proposed",
             publisher=user,
             reviewer=project.project_lead,
@@ -3970,10 +4039,11 @@ def execute_bounty_action(action, user, workspace):
                 raise ValidationError("该悬赏尚未提交成果")
             if row.reviewer_id != user.id and project.project_lead_id != user.id:
                 raise PermissionDenied("只有验收人或项目负责人可以验收")
+            select_reward_tier(row, payload)
             row.acceptance_note = str(payload.get("note", "")).strip()
             row.accepted_at = timezone.now()
             row.status = "accepted"
-            row.save(update_fields=["acceptance_note", "accepted_at", "status"])
+            row.save(update_fields=["acceptance_note", "accepted_at", "status", "selected_reward_tier", "amount"])
         elif kind == "bounty_pay":
             if row.status == "paid":
                 pass
@@ -4013,6 +4083,8 @@ def execute_bounty_action(action, user, workspace):
         "id": str(row.id),
         "title": row.title,
         "amount": str(row.amount),
+        "reward_tiers": row.reward_tiers,
+        "selected_reward_tier": row.selected_reward_tier,
         "status": row.status,
         "claimed_by": row.claimed_by.display_name if row.claimed_by else "",
     }

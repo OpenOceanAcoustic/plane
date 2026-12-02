@@ -49,6 +49,55 @@ def test_workbench_cash_actions_link_to_accessible_cash_records(laboratory, stat
     assert response.status_code == 200 and response.data["title"] == row.title
 
 
+@pytest.mark.parametrize(
+    "status,actor",
+    [("proposed", "lead"), ("open", "member"), ("claimed", "member"), ("submitted", "lead")],
+)
+def test_workbench_shows_unaccepted_reward_range(laboratory, status, actor):
+    lab = laboratory
+    row = cash(
+        lab,
+        status=status,
+        publisher=lab["member"],
+        claimed_by=lab["member"] if status in ("claimed", "submitted") else None,
+        amount="1000.10",
+        reward_tiers=[
+            {"name": "一区", "amount": "1000.10"},
+            {"name": "二区", "amount": "900.90"},
+        ],
+    )
+    item = next(item for item in actions(lab, lab[actor])["items"] if item["id"] == str(row.id))
+    assert item["amount"] == "1000.10"
+    assert item["amount_display"] == "900.90–1000.10"
+    assert item["unit"] == "¥"
+
+
+def test_workbench_shows_accepted_tier_amount(laboratory):
+    lab = laboratory
+    row = cash(
+        lab,
+        status="accepted",
+        claimed_by=lab["member"],
+        amount="900.90",
+        reward_tiers=[
+            {"name": "一区", "amount": "1000.10"},
+            {"name": "二区", "amount": "900.90"},
+        ],
+        selected_reward_tier="二区",
+    )
+    item = next(item for item in actions(lab, lab["lead"])["items"] if item["id"] == str(row.id))
+    assert item["amount_display"] == "900.90"
+    assert item["amount"] == "900.90"
+
+
+def test_workbench_keeps_fixed_cash_reward_amount(laboratory):
+    lab = laboratory
+    row = cash(lab, amount="1000.10")
+    item = next(item for item in actions(lab, lab["member"])["items"] if item["id"] == str(row.id))
+    assert item["amount_display"] == "1000.10"
+    assert item["amount"] == "1000.10"
+
+
 def test_unapproved_cash_bounties_have_the_same_visibility_in_list_detail_and_ai(laboratory):
     lab = laboratory
     row = cash(lab, status="proposed", publisher=lab["independent"])

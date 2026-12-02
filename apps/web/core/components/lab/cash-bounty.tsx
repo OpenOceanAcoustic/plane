@@ -2,11 +2,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import useSWR from "swr";
-import { Banknote, CheckCircle2, Plus, Timer } from "lucide-react";
+import { Banknote, CheckCircle2, Plus, Timer, X } from "lucide-react";
 import type { LabCashBounty, LabFinanceOverview } from "@plane/types";
 import type { LabStore } from "@plane/shared-state";
 import { Button, LabAmountInput, LabDialog, LabField, labAmountError, labInputClass } from "@plane/ui";
-import { cashTestOptions, cashTestTemplate, type CashTestKind } from "./cash-bounty-test-templates";
+import { cashTestOptions, type CashTestKind } from "./cash-bounty-test-templates";
+import { cashBountyTemplate, cashBountyTemplateOptions, type CashBountyTemplateKind } from "./cash-bounty-templates";
 // oxlint-disable-next-line import/no-unassigned-import -- cash bounty styles
 import "./cash-bounty.css";
 
@@ -33,6 +34,19 @@ const statusTone: Record<string, string> = {
 const money = (value: string) =>
   `¥${Number(value).toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+function bountyAmount(row: LabCashBounty) {
+  if (!row.reward_tiers?.length || row.selected_reward_tier) return money(row.amount);
+  const amounts = row.reward_tiers.map((tier) => Number(tier.amount));
+  const minimum = String(Math.min(...amounts));
+  const maximum = String(Math.max(...amounts));
+  return minimum === maximum ? money(minimum) : `${money(minimum)} – ${money(maximum)}`;
+}
+
+const emptyTiers = () => [
+  { id: 0, name: "", amount: "" },
+  { id: 1, name: "", amount: "" },
+];
+
 export function LabCashBounties({ store, refreshKey = 0 }: { store: LabStore; refreshKey?: number }) {
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedId = searchParams.get("bounty_id") ?? "";
@@ -42,25 +56,52 @@ export function LabCashBounties({ store, refreshKey = 0 }: { store: LabStore; re
   const [publishing, setPublishing] = useState(false);
   const [publishingBusy, setPublishingBusy] = useState(false);
   const [amount, setAmount] = useState("");
-  const [testKind, setTestKind] = useState<CashTestKind>("state");
+  const [rewardMode, setRewardMode] = useState<"fixed" | "tiered">("fixed");
+  const [rewardTiers, setRewardTiers] = useState(emptyTiers);
+  const [templateKind, setTemplateKind] = useState<CashBountyTemplateKind>("general");
+  const [testKind, setTestKind] = useState<CashTestKind | "custom">("custom");
+  const [acceptanceTier, setAcceptanceTier] = useState("");
   const [submitting, setSubmitting] = useState<LabCashBounty>();
   const [feedbackMode, setFeedbackMode] = useState("text");
   const [testResult, setTestResult] = useState("");
   const [accepting, setAccepting] = useState<LabCashBounty>();
   const [paying, setPaying] = useState<LabCashBounty>();
-  const [publication, setPublication] = useState({ title: "", target: "", steps: "", deliverable: "", criteria: "" });
+  const [publication, setPublication] = useState({ title: "", deliverable: "" });
   function updatePublication(field: keyof typeof publication, value: string) {
     setPublication((current) => ({ ...current, [field]: value }));
   }
   function closePublication() {
     setPublishing(false);
     setAmount("");
-    setTestKind("state");
-    setPublication({ title: "", target: "", steps: "", deliverable: "", criteria: "" });
+    setRewardMode("fixed");
+    setRewardTiers(emptyTiers());
+    setTemplateKind("general");
+    setTestKind("custom");
+    setPublication({ title: "", deliverable: "" });
+    setError("");
   }
-  function useTestingTemplate() {
-    setPublication(cashTestTemplate(testKind, store.slug));
+  function useTemplate() {
+    const template = cashBountyTemplate(templateKind, testKind, store.slug);
+    setPublication((current) => ({
+      title: current.title.trim() ? current.title : template.title,
+      deliverable: current.deliverable.trim()
+        ? `${current.deliverable}\n\n${template.deliverable}`
+        : template.deliverable,
+    }));
   }
+  function updateTier(id: number, field: "name" | "amount", value: string) {
+    setRewardTiers((current) => current.map((tier) => (tier.id === id ? { ...tier, [field]: value } : tier)));
+  }
+  const tierNames = rewardTiers.map((tier) => tier.name.trim());
+  const duplicateTierNames = new Set(tierNames.filter(Boolean)).size !== tierNames.filter(Boolean).length;
+  const rewardInvalid =
+    rewardMode === "fixed"
+      ? !amount || !!labAmountError(amount, { min: "0.01", unit: "元" })
+      : rewardTiers.length < 2 ||
+        duplicateTierNames ||
+        rewardTiers.some(
+          (tier) => !tier.name.trim() || !tier.amount || !!labAmountError(tier.amount, { min: "0.01", unit: "元" })
+        );
   const [rejecting, setRejecting] = useState<LabCashBounty>();
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
@@ -198,7 +239,20 @@ export function LabCashBounties({ store, refreshKey = 0 }: { store: LabStore; re
                   {statusLabels[row.status] ?? row.status}
                 </span>
               </header>
-              <p className="lab-cash-amount">{money(row.amount)}</p>
+              <p className="lab-cash-amount">{bountyAmount(row)}</p>
+              {!!row.reward_tiers?.length && (
+                <dl className="lab-cash-reward-tiers" aria-label="奖励档位">
+                  {row.reward_tiers.map((tier) => (
+                    <div key={tier.name}>
+                      <dt>
+                        {tier.name}
+                        {row.selected_reward_tier === tier.name ? " · 已验收" : ""}
+                      </dt>
+                      <dd>{money(tier.amount)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
               <dl className="lab-cash-meta">
                 <div>
                   <dt>{row.status === "proposed" ? "提议人" : "发布人"}</dt>
@@ -219,8 +273,8 @@ export function LabCashBounties({ store, refreshKey = 0 }: { store: LabStore; re
                   </div>
                 )}
               </dl>
-              <section aria-label="任务说明与交付要求">
-                <h3 className="text-12 font-medium">任务说明与交付要求</h3>
+              <section aria-label="任务说明与验收要求">
+                <h3 className="text-12 font-medium">任务说明与验收要求</h3>
                 <p className="lab-cash-deliverable">{row.deliverable}</p>
               </section>
               {row.criteria && <p className="lab-cash-deliverable">验收标准：{row.criteria}</p>}
@@ -277,7 +331,15 @@ export function LabCashBounties({ store, refreshKey = 0 }: { store: LabStore; re
                   </Button>
                 )}
                 {row.can_accept && (
-                  <Button size="sm" loading={busyId === row.id} onClick={() => setAccepting(row)}>
+                  <Button
+                    size="sm"
+                    loading={busyId === row.id}
+                    onClick={() => {
+                      setAcceptanceTier("");
+                      setError("");
+                      setAccepting(row);
+                    }}
+                  >
                     <CheckCircle2 size={13} className="mr-1" />
                     验收成果
                   </Button>
@@ -312,12 +374,7 @@ export function LabCashBounties({ store, refreshKey = 0 }: { store: LabStore; re
           submitLabel={currentProject?.lead ? "发布" : "提交审批"}
           busy={publishingBusy}
           error={error}
-          submitDisabled={
-            !projectId ||
-            !amount ||
-            Object.values(publication).some((value) => !value.trim()) ||
-            !!labAmountError(amount, { min: "0.01", unit: "元" })
-          }
+          submitDisabled={!projectId || rewardInvalid || Object.values(publication).some((value) => !value.trim())}
           onClose={closePublication}
           onSubmit={async (form) => {
             if (publishingBusy) return;
@@ -327,7 +384,9 @@ export function LabCashBounties({ store, refreshKey = 0 }: { store: LabStore; re
               await store.request("cash-bounties/", "POST", {
                 project_id: projectId,
                 ...publication,
-                amount: form.get("amount"),
+                ...(rewardMode === "fixed"
+                  ? { amount }
+                  : { reward_tiers: rewardTiers.map((tier) => ({ name: tier.name.trim(), amount: tier.amount })) }),
                 due_at: form.get("due_at") || null,
               });
               await mutate();
@@ -357,22 +416,6 @@ export function LabCashBounties({ store, refreshKey = 0 }: { store: LabStore; re
               ))}
             </select>
           </LabField>
-          <LabField label="测试类型">
-            <select
-              className={labInputClass}
-              value={testKind}
-              onChange={(event) => setTestKind(event.target.value as CashTestKind)}
-            >
-              {cashTestOptions.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </LabField>
-          <Button type="button" size="sm" variant="neutral-primary" onClick={useTestingTemplate}>
-            填入人工测试模板
-          </Button>
           <LabField label="任务名称">
             <input
               name="title"
@@ -381,65 +424,141 @@ export function LabCashBounties({ store, refreshKey = 0 }: { store: LabStore; re
               maxLength={255}
               value={publication.title}
               onChange={(event) => updatePublication("title", event.target.value)}
-              placeholder="例如：现金悬赏页面人工测试"
+              placeholder="例如：完成一篇论文、整理数据、测试页面"
             />
           </LabField>
-          <LabField label="任务入口与范围">
-            <textarea
-              name="target"
+          <LabField label="赏金方式">
+            <select
               className={labInputClass}
-              required
-              rows={3}
-              value={publication.target}
-              onChange={(event) => updatePublication("target", event.target.value)}
-              placeholder="完整页面地址或具体任务对象；测试账号角色、设备与本次范围"
-            />
+              value={rewardMode}
+              onChange={(event) => setRewardMode(event.target.value as typeof rewardMode)}
+            >
+              <option value="fixed">固定金额</option>
+              <option value="tiered">按档位奖励</option>
+            </select>
           </LabField>
-          <LabField label="操作步骤">
-            <textarea
-              name="steps"
-              className={labInputClass}
-              required
-              rows={5}
-              value={publication.steps}
-              onChange={(event) => updatePublication("steps", event.target.value)}
-              placeholder="1. 从哪个入口进入\n2. 点击什么、输入什么\n3. 检查哪些结果"
-            />
-          </LabField>
-          <LabField label="固定赏金（元）">
-            <LabAmountInput
-              name="amount"
-              aria-label="现金赏金"
-              value={amount}
-              onValueChange={setAmount}
-              unit="元"
-              min="0.01"
-              step="0.01"
-              required
-            />
-          </LabField>
-          <LabField label="交付要求">
+          {rewardMode === "fixed" ? (
+            <LabField label="固定赏金（元）">
+              <LabAmountInput
+                name="amount"
+                aria-label="现金赏金"
+                value={amount}
+                onValueChange={setAmount}
+                unit="元"
+                min="0.01"
+                step="0.01"
+                required
+              />
+            </LabField>
+          ) : (
+            <div className="space-y-3" role="group" aria-label="奖励档位设置">
+              {rewardTiers.map((tier, index) => (
+                <div key={tier.id} className="lab-cash-tier-input">
+                  <LabField label={`档位名称 ${index + 1}`}>
+                    <input
+                      className={labInputClass}
+                      value={tier.name}
+                      onChange={(event) => updateTier(tier.id, "name", event.target.value)}
+                      placeholder={index === 0 ? "例如：一区" : "例如：二区"}
+                      maxLength={100}
+                      required
+                    />
+                  </LabField>
+                  <LabField label={`档位金额 ${index + 1}`}>
+                    <LabAmountInput
+                      aria-label={`档位金额 ${index + 1}`}
+                      value={tier.amount}
+                      onValueChange={(value) => updateTier(tier.id, "amount", value)}
+                      unit="元"
+                      min="0.01"
+                      step="0.01"
+                      required
+                    />
+                  </LabField>
+                  <Button
+                    type="button"
+                    variant="neutral-primary"
+                    size="sm"
+                    aria-label={`删除档位 ${index + 1}`}
+                    disabled={rewardTiers.length <= 2}
+                    onClick={() => setRewardTiers((current) => current.filter((item) => item.id !== tier.id))}
+                  >
+                    <X size={14} />
+                  </Button>
+                </div>
+              ))}
+              {duplicateTierNames && (
+                <p role="alert" className="text-12 text-danger-primary">
+                  档位名称不能重复
+                </p>
+              )}
+              <Button
+                type="button"
+                variant="neutral-primary"
+                size="sm"
+                disabled={rewardTiers.length >= 20}
+                onClick={() =>
+                  setRewardTiers((current) => [
+                    ...current,
+                    { id: Math.max(...current.map((tier) => tier.id)) + 1, name: "", amount: "" },
+                  ])
+                }
+              >
+                <Plus size={14} className="mr-1" />
+                添加档位
+              </Button>
+            </div>
+          )}
+          <LabField label="任务说明与验收要求">
             <textarea
               name="deliverable"
               className={labInputClass}
               required
-              rows={3}
+              rows={6}
               value={publication.deliverable}
               onChange={(event) => updatePublication("deliverable", event.target.value)}
-              placeholder="文字反馈：已测步骤、测试结论、预期与实际结果；无问题时写明覆盖了哪些操作"
+              placeholder={
+                "要做什么、提交什么、怎样算完成。\n例如：完成一篇关于指定主题的论文，提交全文和录用证明，录用后验收。"
+              }
             />
           </LabField>
-          <LabField label="验收标准">
-            <textarea
-              name="criteria"
-              className={labInputClass}
-              required
-              rows={3}
-              value={publication.criteria}
-              onChange={(event) => updatePublication("criteria", event.target.value)}
-              placeholder="需要覆盖哪些场景；怎样证明完成，怎样算通过"
-            />
-          </LabField>
+          <details className="lab-cash-templates">
+            <summary>参考模板（可选）</summary>
+            <div className="space-y-3 pt-3">
+              <LabField label="模板类型">
+                <select
+                  className={labInputClass}
+                  value={templateKind}
+                  onChange={(event) => setTemplateKind(event.target.value as CashBountyTemplateKind)}
+                >
+                  {cashBountyTemplateOptions.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </LabField>
+              {templateKind === "test" && (
+                <LabField label="测试类型">
+                  <select
+                    className={labInputClass}
+                    value={testKind}
+                    onChange={(event) => setTestKind(event.target.value as CashTestKind | "custom")}
+                  >
+                    <option value="custom">简要测试</option>
+                    {cashTestOptions.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </LabField>
+              )}
+              <Button type="button" size="sm" variant="neutral-primary" onClick={useTemplate}>
+                {publication.deliverable.trim() ? "追加模板" : "填入模板"}
+              </Button>
+            </div>
+          </details>
           <LabField label="截止时间（可选）">
             <input type="datetime-local" name="due_at" className={labInputClass} />
           </LabField>
@@ -448,14 +567,6 @@ export function LabCashBounties({ store, refreshKey = 0 }: { store: LabStore; re
               <p className="text-12 text-secondary">
                 项目当前可用现金：
                 <strong> {financeError ? "暂不可读" : `¥${cashAvailable.toFixed(2)}`}</strong>
-              </p>
-              {!financeError && cashAvailable <= 0 && (
-                <p role="status" className="text-12 text-danger-primary">
-                  当前项目可用现金为 0。可以先发布和接单，但验收付款前需要先到「资金与奖励 → 入账」登记到账。
-                </p>
-              )}
-              <p className="text-12 text-secondary">
-                付款时从「{currentProject.name}」的项目已到账资金支出；余额不足会提示。
               </p>
             </div>
           )}
@@ -586,15 +697,39 @@ export function LabCashBounties({ store, refreshKey = 0 }: { store: LabStore; re
           title="验收成果"
           submitLabel="验收通过"
           busy={busyId === accepting.id}
+          submitDisabled={!!accepting.reward_tiers?.length && !acceptanceTier}
           error={error}
           onClose={() => setAccepting(undefined)}
           onSubmit={async (form) => {
-            if (await act(accepting, "accept", { note: String(form.get("note") ?? "") })) setAccepting(undefined);
+            if (
+              await act(accepting, "accept", {
+                note: String(form.get("note") ?? ""),
+                ...(accepting.reward_tiers?.length ? { reward_tier: acceptanceTier } : {}),
+              })
+            )
+              setAccepting(undefined);
           }}
         >
-          <p className="text-13">
-            确认「{accepting.title}」已按约定完成。验收通过后，{money(accepting.amount)} 进入待付款状态。
-          </p>
+          <p className="text-13">{accepting.title}</p>
+          {accepting.reward_tiers?.length ? (
+            <LabField label="奖励档位">
+              <select
+                className={labInputClass}
+                value={acceptanceTier}
+                onChange={(event) => setAcceptanceTier(event.target.value)}
+                required
+              >
+                <option value="">请选择实际达到的档位</option>
+                {accepting.reward_tiers.map((tier) => (
+                  <option key={tier.name} value={tier.name}>
+                    {tier.name} · {money(tier.amount)}
+                  </option>
+                ))}
+              </select>
+            </LabField>
+          ) : (
+            <p className="text-13">验收金额：{money(accepting.amount)}</p>
+          )}
           <LabField label="验收意见（可选）">
             <textarea name="note" className={labInputClass} rows={3} placeholder="例如：成果已收到，符合要求" />
           </LabField>

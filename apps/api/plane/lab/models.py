@@ -315,7 +315,7 @@ from .finance_models import (  # noqa: E402,F401
 from .management_models import ProjectManagementRecord  # noqa: E402,F401
 
 class CashBounty(Record):
-    """Simple fixed-cash task: first member claims, lead accepts, cash paid from project account."""
+    """Cash task with fixed or tiered rewards, paid from the project account after acceptance."""
 
     STATUSES = ("proposed", "open", "claimed", "submitted", "accepted", "paid", "cancelled")
     workspace = models.ForeignKey("db.Workspace", on_delete=models.CASCADE, related_name="lab_cash_bounties")
@@ -324,6 +324,8 @@ class CashBounty(Record):
     deliverable = models.TextField()
     criteria = models.TextField(blank=True)
     amount = models.DecimalField(max_digits=14, decimal_places=2)
+    reward_tiers = models.JSONField(default=list, blank=True)
+    selected_reward_tier = models.CharField(max_length=100, blank=True, default="")
     status = models.CharField(max_length=20, default="open")
     publisher = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, related_name="lab_cash_bounties_published"

@@ -161,3 +161,44 @@
     flex: 1;
   }
 }
+
+.lab-cash-tier-input {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.lab-cash-reward-tiers {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-color-secondary);
+}
+
+.lab-cash-reward-tiers > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lab-cash-reward-tiers dt,
+.lab-cash-deliverable {
+  overflow-wrap: anywhere;
+}
+
+.lab-cash-reward-tiers dd {
+  flex-shrink: 0;
+}
+
+.lab-cash-templates {
+  padding: 10px 12px;
+  border: 1px solid var(--border-color-subtle);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.lab-cash-templates summary {
+  cursor: pointer;
+}
